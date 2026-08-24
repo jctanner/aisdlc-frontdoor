@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="AI SDLC Front Door rapid prototype" />
+    <title>Front Door · AI SDLC</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-lockup">
+          <div class="brand-mark">A</div>
+          <div>
+            <p class="eyebrow">AI SDLC</p>
+            <h1>Front Door</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="breadcrumb-button" id="back-to-features" type="button" hidden>← Features</button>
+          <span class="prototype-badge">Prototype · mock state</span>
+          <button class="user-menu" id="user-menu" type="button" aria-label="Current user menu">
+            <span>James Tanner</span>
+            <span class="chevron">⌄</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="landing-page" id="landing-page">
+        <section class="landing-hero">
+          <div>
+            <p class="eyebrow">Features</p>
+            <h2>Features</h2>
+            <p>One place to move from product intent to an engineering-ready strategy.</p>
+          </div>
+          <button class="primary-button" id="create-feature-button" type="button">＋ Create feature</button>
+        </section>
+
+        <section class="feature-table-card">
+          <div class="table-toolbar"><div><h3>Active features</h3><p>RFE and STRAT are linked views of the same feature lifecycle.</p></div><div class="table-filters"><label class="search-box" for="feature-search"><span aria-hidden="true">⌕</span><input id="feature-search" type="search" placeholder="Search features or tickets" autocomplete="off" /><button id="clear-feature-search" class="clear-search" type="button" aria-label="Clear feature search" hidden>×</button></label><button class="filter-button active" type="button">All</button><button class="filter-button" type="button">Needs my input</button></div></div>
+          <div class="table-wrap" id="feature-table-wrap">
+            <table class="feature-table">
+              <thead><tr><th>Feature</th><th>RFE</th><th>STRAT</th><th>Current state</th><th>Next action</th><th></th></tr></thead>
+              <tbody>
+                <tr class="feature-row" data-feature="upgrade">
+                  <td><div class="feature-title-cell"><span class="feature-icon">↗</span><div><strong>Automated upgrade validation</strong><span>Release confidence across connected and disconnected topologies</span></div></div></td>
+                  <td><span class="ticket-link">RHAIRFE-1234</span><span class="table-subtext">Approved</span></td>
+                  <td><span class="ticket-link">RHAISTRAT-42</span><span class="table-subtext">Needs attention</span></td>
+                  <td><span class="state-chip amber">Needs SME input</span><span class="table-subtext">Updated 2 min ago</span></td>
+                  <td><strong>Open STRAT review</strong><span class="table-subtext">Staff Engineer workspace</span></td>
+                  <td><span class="row-arrow">→</span></td>
+                </tr>
+                <tr class="feature-row" data-feature="observability">
+                  <td><div class="feature-title-cell"><span class="feature-icon purple">◌</span><div><strong>Model serving observability</strong><span>Traceability for model deployment and runtime health</span></div></div></td>
+                  <td><span class="ticket-link">RHAIRFE-1235</span><span class="table-subtext">Approved</span></td>
+                  <td><span class="table-subtext empty-ticket">Not cloned</span></td>
+                  <td><span class="state-chip blue">Ready for STRAT</span><span class="table-subtext">Updated yesterday</span></td>
+                  <td><strong>Clone RFE into STRAT</strong><span class="table-subtext">Product handoff</span></td>
+                  <td><span class="row-arrow">→</span></td>
+                </tr>
+                <tr class="feature-row" data-feature="workbench">
+                  <td><div class="feature-title-cell"><span class="feature-icon green">□</span><div><strong>Project and workbench environments</strong><span>Consistent setup across supported user workflows</span></div></div></td>
+                  <td><span class="ticket-link">RHAIRFE-1236</span><span class="table-subtext">PM review</span></td>
+                  <td><span class="table-subtext empty-ticket">Not cloned</span></td>
+                  <td><span class="state-chip purple-chip">Review findings</span><span class="table-subtext">Updated 3 days ago</span></td>
+                  <td><strong>Review RFE</strong><span class="table-subtext">Product Manager workspace</span></td>
+                  <td><span class="row-arrow">→</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="feature-empty-state" id="feature-empty-state" hidden><strong>No matching features</strong><span>Try a feature name, RFE key, STRAT key, or current state.</span></div>
+          <div class="table-footer"><span id="feature-count">3 features · Jira remains the workflow system of record</span><button class="link-button" type="button">View all in Jira ↗</button></div>
+        </section>
+      </main>
+
+      <div id="workspace-view" hidden>
+      <main class="workspace">
+        <aside class="sidebar">
+          <div class="sidebar-heading">
+            <div>
+              <p class="eyebrow">Workspace</p>
+              <h2 id="workspace-title">RFE creation</h2>
+            </div>
+            <button class="icon-button" type="button" aria-label="Workspace options">•••</button>
+          </div>
+
+          <div class="journey-switcher" role="tablist" aria-label="Choose journey">
+            <button class="journey-tab active" data-mode="rfe" role="tab" aria-selected="true" type="button">Create RFE</button>
+            <button class="journey-tab" data-mode="strat" role="tab" aria-selected="false" type="button">Review STRAT</button>
+          </div>
+
+          <section class="work-item-card">
+            <div class="item-topline"><span class="status-dot"></span><span id="item-status">Drafting intent</span><span class="item-key" id="item-key">DRAFT · RFE</span></div>
+            <h3 id="item-title">Automated upgrade validation</h3>
+            <p id="item-summary">Turn the upgrade-validation business need into an approved RFE and hand it into STRAT creation.</p>
+          </section>
+
+          <nav class="workflow-nav" aria-label="Workflow progress">
+            <p class="nav-label">Lifecycle</p>
+            <button class="workflow-step complete" type="button"><span class="step-icon">✓</span><span id="step-one-label">Business need</span><span class="step-state" id="step-one-state">Done</span></button>
+            <button class="workflow-step active" type="button"><span class="step-icon">2</span><span id="step-current">Business intent</span><span class="step-state" id="step-two-state">Now</span></button>
+            <button class="workflow-step" type="button"><span class="step-icon">3</span><span id="step-three-label">Generate RFE</span><span class="step-state" id="step-three-state">Next</span></button>
+            <button class="workflow-step" type="button"><span class="step-icon">4</span><span id="step-four-label">Review</span><span class="step-state" id="step-four-state">Waiting</span></button>
+            <button class="workflow-step" type="button"><span class="step-icon">5</span><span id="step-five-label">Submit / hand off</span><span class="step-state" id="step-five-state">Locked</span></button>
+          </nav>
+
+          <div class="sidebar-footer">
+            <div class="sync-status"><span class="live-dot"></span><span>Last observed 2 min ago</span></div>
+            <button class="text-button" id="refresh-button" type="button">↻ Refresh external state</button>
+          </div>
+        </aside>
+
+        <section class="document-panel" aria-label="Generated document">
+          <div class="panel-header">
+            <div>
+              <div class="title-with-icon"><span class="document-icon">▤</span><h2 id="document-title">RFE projection</h2></div>
+              <p class="panel-subtitle"><span class="generated-label">Generated projection</span> · revision <span id="revision">r7</span> · based on approved Business Need</p>
+            </div>
+            <button class="secondary-button" id="diff-button" type="button">⌁ View changes</button>
+          </div>
+
+          <div class="guardrail-banner" id="guardrail-banner">
+            <span class="banner-icon">!</span>
+            <div><strong>One boundary is needed before assessment.</strong><span id="banner-text">Define the release boundary before assessment can begin.</span></div>
+            <button class="dismiss-button" type="button" aria-label="Dismiss notice">×</button>
+          </div>
+
+          <section class="input-card" id="input-card">
+            <div class="input-card-heading"><div><p class="eyebrow">Human-owned input</p><h3 id="input-title">Shape the business need</h3></div><div class="input-guide" id="input-guide"><span class="guide-badge">Start here</span><span id="guide-text">Type the user problem first</span></div><span class="authority-chip human">Editable</span></div>
+            <form id="rfe-inputs" class="source-form">
+              <div class="form-field full"><label for="rfe-problem">What problem are users facing?</label><textarea id="rfe-problem" rows="2" required>Teams cannot consistently validate automated upgrades before release, especially in disconnected environments.</textarea><span class="field-hint">Describe the user problem, not the implementation.</span></div>
+              <div class="form-field"><label for="rfe-customers">Affected customers</label><input id="rfe-customers" type="text" required value="RHOAI platform teams and disconnected-environment customers" /></div>
+              <div class="form-field"><label for="rfe-priority">Priority</label><select id="rfe-priority"><option>Normal</option><option>Major</option><option>Critical</option><option>Blocker</option><option>Minor</option></select><span class="field-hint">Jira value; defaults to Normal.</span></div>
+              <div class="form-field full"><label for="rfe-justification">Business justification</label><textarea id="rfe-justification" rows="2" required>Release confidence and customer commitments depend on evidence that upgrades are safe across supported topologies.</textarea><span class="field-hint">Use evidence or named commitments where possible.</span></div>
+              <div class="form-field full"><label for="rfe-success">What does success look like?</label><textarea id="rfe-success" rows="2" required>A release owner can see whether each supported upgrade path passed and why a failed path needs attention.</textarea></div>
+              <div class="form-field"><label for="rfe-shape">Request shape</label><select id="rfe-shape"><option>One focused business need</option><option>Multiple needs — split before review</option></select><span class="field-hint">Each distinct need becomes one RFE.</span></div>
+              <div class="form-field"><label for="rfe-labels">Optional Jira labels</label><input id="rfe-labels" type="text" placeholder="candidate-3.6, customer-request" /><span class="field-hint">Comma-separated; size is derived from acceptance criteria.</span></div>
+            </form>
+            <form id="strat-lookup" class="source-form" hidden>
+              <div class="form-field full"><label for="strat-key">Search by STRAT ticket number</label><div class="lookup-row"><input id="strat-key" type="search" pattern="RHAISTRAT-[0-9]+" placeholder="RHAISTRAT-1234" /><select id="recent-strats" aria-label="Recent STRAT tickets"><option value="">Recent tickets…</option><option value="RHAISTRAT-42">RHAISTRAT-42 · Automated upgrade validation</option><option value="RHAISTRAT-38">RHAISTRAT-38 · Model serving observability</option></select><button class="secondary-button lookup-button" type="submit">Open STRAT</button></div><span class="field-hint">Enter a Jira key or choose a recent ticket. The workspace will reconstruct its current Jira, review, and artifact state.</span></div>
+            </form>
+            <form id="strat-inputs" class="source-form" hidden>
+              <div class="form-field full"><label for="sme-input">Staff Engineer / SME Input</label><textarea id="sme-input" rows="6" placeholder="Add declarative, cumulative technical corrections, architecture direction, component preferences, or domain expertise…"></textarea><span class="field-hint">This is human-owned, remains separate from generated Strategy, and takes priority over architecture context when they conflict.</span></div>
+            </form>
+          </section>
+
+          <article class="document-card" id="document-card">
+            <div class="document-meta"><span class="doc-type">STRATEGY</span><span>Last generated today at 10:42 AM</span><span class="authority-chip">Generated</span></div>
+            <h3 id="document-heading">Automated upgrade validation for disconnected upgrades</h3>
+            <div class="document-section immutable-section">
+              <div class="section-heading"><span class="section-number">01</span><div><p class="section-kicker">Immutable input</p><h4>Business Need</h4></div><span class="authority-chip human">Approved RFE</span></div>
+              <p id="business-need">Customers need confidence that an upgrade can complete safely in disconnected environments, with clear evidence when a prerequisite or workload fails.</p>
+            </div>
+            <div class="document-section generated-section">
+              <div class="section-heading"><span class="section-number">02</span><div><p class="section-kicker">Agent output</p><h4 id="primary-section-label">RFE draft</h4></div><span class="authority-chip">Generated</span></div>
+              <p id="strategy-copy">Build an upgrade-validation workflow that provisions representative clusters, executes preflight and post-upgrade checks, and records evidence for each supported topology.</p>
+              <div class="callout"><span class="callout-icon">✦</span><div><strong>Open design question</strong><p id="open-question">What is the minimum evidence package required for a disconnected upgrade to be considered valid?</p></div><button class="link-button" id="answer-button" type="button">Answer</button></div>
+            </div>
+            <div class="document-section generated-section">
+              <div class="section-heading"><span class="section-number">03</span><div><p class="section-kicker">Agent output</p><h4 id="secondary-section-label">Assessment preview</h4></div><span class="finding-chip warning" id="finding-chip">Needs definition</span></div>
+              <div class="finding-row"><span class="finding-icon warning-icon">!</span><p id="finding-copy"><strong>Testability:</strong> The strategy names upgrade paths but does not yet define the minimum supported matrix or evidence retention period.</p></div>
+            </div>
+          </article>
+
+          <div class="document-footer"><span>Projection is not published</span><span>·</span><button class="link-button" id="authority-button" type="button">How authority works</button></div>
+        </section>
+
+        <aside class="right-rail">
+          <section class="rail-section conversation-section">
+            <div class="rail-heading"><div><p class="eyebrow">Coordinator</p><h2>Conversation</h2></div><span class="online-indicator">● Live</span></div>
+            <div class="conversation" id="conversation" aria-live="polite">
+              <div class="message agent-message"><div class="message-avatar agent-avatar">✦</div><div><p class="message-author">Front-door coordinator <span>10:42 AM</span></p><p>What release boundary should this RFE target? I’ll use it to focus the feasibility and scope assessment.</p><div class="quick-replies"><button class="quick-reply" type="button" data-reply="Target GA with disconnected validation.">GA + disconnected</button><button class="quick-reply" type="button" data-reply="Target EA1 first, then GA.">EA1 first</button></div></div></div>
+              <div class="message human-message"><div class="message-avatar human-avatar"></div><div><p class="message-author">James Tanner <span>10:45 AM</span></p><p>Target GA with disconnected validation; EA1 can document the limitation.</p></div></div>
+              <div class="message agent-message"><div class="message-avatar agent-avatar">✦</div><div><p class="message-author">Front-door coordinator <span>Just now</span></p><p id="latest-message">I’ll use that boundary to focus the RFE assessment and keep the EA1 limitation visible.</p></div></div>
+            </div>
+            <form class="composer" id="composer-form">
+              <label class="sr-only" for="message-input">Message the coordinator</label>
+              <textarea id="message-input" rows="2" placeholder="Add a fact, question, or correction…"></textarea>
+              <div class="composer-actions"><span>⌘ ↵ to send</span><button class="send-button" type="submit" aria-label="Send message">↑</button></div>
+            </form>
+          </section>
+
+          <section class="rail-section activity-section">
+            <div class="rail-heading"><div><p class="eyebrow">Trace</p><h2>Activity</h2></div><button class="icon-button" type="button" aria-label="Activity options">•••</button></div>
+            <div class="activity-list" id="activity-list">
+              <div class="activity-item"><span class="activity-marker done">✓</span><div><p><strong>Business need</strong> captured from conversation</p><span>draft · 10:42 AM</span></div></div>
+              <div class="activity-item"><span class="activity-marker done">✓</span><div><p><strong>RFE outline</strong> generated from initial intent</p><span>draft · 10:41 AM</span></div></div>
+              <div class="activity-item"><span class="activity-marker waiting">…</span><div><p>Waiting for <strong>release boundary</strong></p><span>blocking · now</span></div></div>
+            </div>
+          </section>
+
+          <section class="rail-section decisions-section">
+            <div class="rail-heading"><div><p class="eyebrow">Governance</p><h2>Decisions <span class="count-badge" id="decision-count">2</span></h2></div><button class="icon-button" type="button" aria-label="Decision options">＋</button></div>
+            <div class="decision-list" id="decision-list">
+              <div class="decision-item open"><span class="decision-status"></span><div><p>Disconnected support target</p><span>Open · needs confirmation</span></div></div>
+              <div class="decision-item accepted"><span class="decision-status">✓</span><div><p>Business need approved</p><span>James Tanner · today</span></div></div>
+            </div>
+          </section>
+        </aside>
+      </main>
+
+      <footer class="actionbar">
+        <div class="action-context"><span class="lock-icon">⌾</span><div><strong id="action-title">Business intent is the next valid action</strong><span id="action-subtitle">The coordinator will turn confirmed intent into an assessed RFE.</span></div></div>
+        <div class="action-buttons"><button class="secondary-button" id="save-button" type="button">Save intent</button><button class="primary-button" id="primary-action" type="button">Confirm business intent <span>→</span></button></div>
+      </footer>
+      </div>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="app.js"></script>
+  </body>
+</html>
