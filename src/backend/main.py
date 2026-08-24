@@ -50,7 +50,7 @@ from agent_runner import run_epic_decomposition
 app = FastAPI(title="AI SDLC Front Door API", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5137", "http://127.0.0.1:5137"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

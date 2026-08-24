@@ -16,20 +16,26 @@ The prototype uses mock data only. It does not connect to Jira, invoke agents, p
 
 ## Run the full-stack prototype
 
-Install frontend dependencies once:
+From the repository root, install the frontend dependencies once:
 
 ```bash
 npm --prefix src/frontend install
+cp .env.example .env
 ```
 
-Run the API and frontend together with Honcho:
+Then start the complete development stack:
 
 ```bash
 make dev
 ```
 
-Both services bind to `0.0.0.0`; open <http://127.0.0.1:5173> locally. The API
-is available at <http://127.0.0.1:8000/docs>.
+`make dev` uses Honcho and `Procfile.dev` to launch the FastAPI backend, Vite
+frontend, Jira emulator, and Jira MCP server together. Keep that command
+running while using the application.
+
+The services bind to `0.0.0.0`. Open the frontend at
+<http://127.0.0.1:5137>; the API documentation is available at
+<http://127.0.0.1:8127/docs>.
 The full-stack version uses mock fixtures plus disk-backed user drafts under
 the gitignored `workspace/` directory. User-owned drafts and metadata live in
 `workspace/local/<feature>/`, while CI-simulation artifacts and traces live in

@@ -1,4 +1,4 @@
-api: uv run --directory src/backend --with fastapi --with 'uvicorn[standard]' --with claude-agent-sdk --with python-dotenv --with pyyaml uvicorn main:app --host 0.0.0.0 --reload --port 8000
+api: uv run --directory src/backend --with fastapi --with 'uvicorn[standard]' --with claude-agent-sdk --with python-dotenv --with pyyaml uvicorn main:app --host 0.0.0.0 --reload --port 8127
 web: npm --prefix src/frontend run dev -- --host 0.0.0.0
 jira-api: DATABASE_URL=sqlite+aiosqlite:///./data/jira.db uv run --directory checkouts/jira-emulator python -m jira_emulator serve --host 0.0.0.0 --port ${JIRA_API_PORT:-18080}
 jira-mcp: JIRA_SERVER=${JIRA_SERVER:-http://127.0.0.1:18080} JIRA_USER=${JIRA_USER:-admin} JIRA_TOKEN=${JIRA_TOKEN:-jira-emulator-default-token} MCP_PORT=${JIRA_MCP_PORT:-18081} uv run --directory checkouts/jira-emulator python mcp_servers/atlassian_jira.py

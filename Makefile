@@ -3,7 +3,7 @@
 UV_CACHE_DIR ?= /tmp/aisdlc-front-door-uv-cache
 
 backend:
-	uv run --directory src/backend --with fastapi --with 'uvicorn[standard]' --with claude-agent-sdk --with python-dotenv uvicorn main:app --host 0.0.0.0 --reload --port 8000
+	uv run --directory src/backend --with fastapi --with 'uvicorn[standard]' --with claude-agent-sdk --with python-dotenv uvicorn main:app --host 0.0.0.0 --reload --port 8127
 
 frontend:
 	npm --prefix src/frontend run dev -- --host 0.0.0.0
