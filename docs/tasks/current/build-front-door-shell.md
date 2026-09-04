@@ -21,7 +21,7 @@ The repository starts empty. The front door proposal calls for a conversation, g
 - [x] SME input can be submitted in the browser.
 - [x] Regeneration and guarded publication transitions are represented.
 - [x] No external service or build dependency is required.
-- [ ] At least one design review has produced follow-up changes.
+- [x] At least one design review has produced follow-up changes.
 
 ## Files
 

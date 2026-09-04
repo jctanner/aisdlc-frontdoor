@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import TestEditorPage from "./editor/TestEditorPage";
 import {
   Alert,
   Button,
@@ -11,6 +12,9 @@ import {
   FormGroup,
   Label,
   Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
   MenuToggle,
   Page,
   PageSection,
@@ -51,6 +55,7 @@ function parseRoute(locationPath) {
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
   const mode = url.searchParams.get("mode");
   const stage = url.searchParams.get("stage");
+  if (pathname === "/test-editor") return { kind: "test-editor" };
   if (pathname === "/" || pathname === "/features") return { kind: "portfolio" };
   if (pathname === "/features/new") return { kind: "create", draft: url.searchParams.get("draft") };
   const featureMatch = pathname.match(/^\/features\/([^/]+)$/);
@@ -213,8 +218,12 @@ function CreateFeatureWorkspace({ onBack, onDraftSaved, onAssess, initialDraft }
 
 function StratLookupModal({ isOpen, onClose, onOpen }) {
   const [key, setKey] = useState("RHAISTRAT-");
-  return <Modal title="Review a STRAT" isOpen={isOpen} onClose={onClose} actions={<><Button variant="primary" onClick={() => onOpen(key)}>Open STRAT</Button><Button variant="link" onClick={onClose}>Cancel</Button></>}>
-    <Form><FormGroup label="STRAT ticket" fieldId="strat-key" isRequired><TextInput id="strat-key" value={key} onChange={(_, value) => setKey(value)} placeholder="RHAISTRAT-42" /></FormGroup></Form>
+  return <Modal isOpen={isOpen} onClose={onClose} aria-labelledby="strat-lookup-title" width="min(640px, calc(100vw - 32px))" className="strat-lookup-modal">
+    <ModalHeader title="Review a STRAT" labelId="strat-lookup-title" description="Enter an existing STRAT ticket to open its review workspace." />
+    <ModalBody>
+      <Form><FormGroup label="STRAT ticket" fieldId="strat-key" isRequired><TextInput id="strat-key" value={key} onChange={(_, value) => setKey(value)} placeholder="RHAISTRAT-42" /></FormGroup></Form>
+    </ModalBody>
+    <ModalFooter><Button variant="primary" onClick={() => onOpen(key)}>Open STRAT</Button><Button variant="link" onClick={onClose}>Cancel</Button></ModalFooter>
   </Modal>;
 }
 
@@ -369,10 +378,39 @@ function AssessmentResults({ assessment, strat, mode }) {
   return <div className={`assessment-results ${stale ? "" : assessment.pass ? "assessment-pass" : "assessment-fail"}`}><div className="assessment-heading"><div><strong>{stale ? "Previous assessment" : assessment.pass ? "Assessment passed" : "Corrections required"}</strong><span>{stale ? `${assessment.summary} Draft changed — assess again to update this result.` : assessment.summary}</span></div><Label color={stale ? "orange" : assessment.pass ? "green" : "orange"}>{stale ? "Outdated" : `${assessment.total}/10`}</Label></div><div className="assessment-criteria">{(assessment.criteria || []).map((criterion) => <div key={criterion.name}><span>{criterion.name}</span><strong>{criterion.score}/2</strong><small>{criterion.feedback}</small></div>)}</div><small className="assessment-source">Local assess-rfe result · {assessment.model}</small></div>;
 }
 
-function LiveAssessmentLog({ assessment, preparation, qualityGate, strat, epics }) {
-  const stratLogs = [epics, strat?.signoff, strat?.jira_review, strat?.push, strat?.review, strat?.refine, strat?.creation];
-  const stratLog = stratLogs.find((log) => log?.status === "running") || stratLogs.find((log) => log?.status);
-  const activeLog = stratLog || (qualityGate?.status ? qualityGate : preparation?.submission?.status ? preparation.submission : preparation?.review?.status ? preparation.review : preparation?.status ? preparation : assessment);
+function agentRunsForMode(mode, { assessment, preparation, qualityGate, strat, epics }) {
+  const candidates = mode === "rfe" ? [
+    ["rfe-assessment", "Assess RFE", assessment],
+    ["rfe-preparation", "Prepare RFE", preparation],
+    ["rfe-review", "Review RFE", preparation?.review],
+    ["rfe-submission", "Submit RFE", preparation?.submission],
+    ["rfe-quality-gate", "RFE quality gate", qualityGate],
+  ] : mode === "strat" ? [
+    ["strat-creation", "Create strategy", strat?.creation],
+    ["strat-pull", "Pull strategy", strat?.pull],
+    ["strat-refinement", "Refine strategy", strat?.refine],
+    ["strat-review", "Review strategy", strat?.review],
+    ["strat-push", "Push strategy", strat?.push],
+    ["strat-jira-review", "Jira re-evaluation", strat?.jira_review],
+    ["strat-signoff", "Sign off strategy", strat?.signoff],
+  ] : [
+    ["epic-decomposition", "Create epics", epics],
+    ["epic-submission", "Submit epics", epics?.submission],
+  ];
+  return candidates.filter(([, , log]) => log?.status || log?.stdout?.length || log?.parsed_stdout?.length).map(([id, label, log]) => ({ id, label, log }));
+}
+
+function LiveAssessmentLog({ assessment, preparation, qualityGate, strat, epics, mode }) {
+  const runs = useMemo(() => agentRunsForMode(mode, { assessment, preparation, qualityGate, strat, epics }), [mode, assessment, preparation, qualityGate, strat, epics]);
+  const latestRun = [...runs].reverse().find(({ log }) => log?.status === "running") || runs.at(-1);
+  const [selectedRunId, setSelectedRunId] = useState(latestRun?.id || "");
+  const [runSelectOpen, setRunSelectOpen] = useState(false);
+  useEffect(() => setSelectedRunId(latestRun?.id || ""), [mode]);
+  useEffect(() => {
+    if (!runs.some(({ id }) => id === selectedRunId)) setSelectedRunId(latestRun?.id || "");
+  }, [runs, selectedRunId, latestRun?.id]);
+  const selectedRun = runs.find(({ id }) => id === selectedRunId) || latestRun;
+  const activeLog = selectedRun?.log;
   const stdout = activeLog?.stdout?.length ? activeLog.stdout : activeLog?.submission?.stdout || [];
   const parsed = activeLog?.parsed_stdout?.length ? activeLog.parsed_stdout : activeLog?.submission?.parsed_stdout || [];
   const [view, setView] = useState("parsed");
@@ -382,7 +420,7 @@ function LiveAssessmentLog({ assessment, preparation, qualityGate, strat, epics 
   const fullOutputPinned = useRef(true);
   const isRunning = activeLog?.status === "running";
   const rawOutput = stdout.length ? stdout.join("\n") : "Waiting for the Claude session to start…";
-  const parsedOutput = parsed.length ? parsed.join("\n\n") : "Waiting for parsed Claude messages…";
+  const parsedOutput = parsed.length ? parsed.join("\n\n") : activeLog?.summary || "Waiting for parsed Claude messages…";
   const effectiveView = isRunning && parsed.length <= 1 ? "raw" : view;
   const output = effectiveView === "raw" ? rawOutput : parsedOutput;
   const viewLabel = effectiveView === "raw" ? "Raw stdout" : "Parsed output";
@@ -392,8 +430,10 @@ function LiveAssessmentLog({ assessment, preparation, qualityGate, strat, epics 
   const handleFullOutputScroll = () => { const element = fullOutputRef.current; if (element) fullOutputPinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24; };
   const handlePreviewKeyDown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openLog(); } };
   const stale = Boolean(activeLog?.stale);
+  const historical = Boolean(selectedRun && latestRun && selectedRun.id !== latestRun.id);
   const statusLabel = isRunning ? "Running" : stale ? "Outdated" : ["ready", "passed"].includes(activeLog?.status) ? "Ready" : activeLog?.status === "submitted" ? "Submitted" : activeLog?.status === "signed_off" ? "Signed off" : activeLog?.pass ? "Passed" : activeLog?.status === "error" ? "Failed" : "Needs revision";
-  return <><Card className="live-assessment-card"><CardTitle><div className="log-card-heading"><span className="live-title"><span className={`live-indicator ${isRunning ? "is-running" : ""}`}></span>Claude output</span><div className="log-view-toggle" role="group" aria-label="Claude output view"><Button size="sm" variant={view === "parsed" ? "secondary" : "plain"} aria-pressed={view === "parsed"} onClick={() => setView("parsed")}>Parsed</Button><Button size="sm" variant={view === "raw" ? "secondary" : "plain"} aria-pressed={view === "raw"} onClick={() => setView("raw")}>Raw</Button></div>{activeLog && <Label color={isRunning ? "blue" : stale ? "orange" : ["ready", "signed_off"].includes(activeLog.status) || activeLog.pass ? "green" : activeLog.status === "error" ? "red" : "orange"}>{statusLabel}</Label>}</div></CardTitle><CardBody>{stale && <div className="stdout-running"><span>This output is from the previous draft. Assess again after saving your changes.</span></div>}<pre className="live-stdout live-stdout-preview" ref={previewRef} role="button" tabIndex="0" aria-label={`Open full ${viewLabel} log`} onClick={openLog} onKeyDown={handlePreviewKeyDown}>{output}</pre></CardBody></Card><Modal title={`Claude ${viewLabel.toLowerCase()}`} isOpen={isOpen} onClose={() => setIsOpen(false)} variant="large" className="claude-log-modal" actions={<Button variant="primary" onClick={() => setIsOpen(false)}>Close</Button>}><pre className="live-stdout live-stdout-full" ref={fullOutputRef} onScroll={handleFullOutputScroll} aria-live="polite">{output}</pre></Modal></>;
+  const stageLabel = mode === "rfe" ? "RFE" : mode === "strat" ? "STRAT" : "EPICs";
+  return <><Card className="live-assessment-card"><CardTitle><div className="log-card-heading"><span className="live-title"><span className={`live-indicator ${isRunning ? "is-running" : ""}`}></span>Claude runs · {stageLabel}</span>{activeLog && <Label color={historical ? "grey" : isRunning ? "blue" : stale ? "orange" : ["ready", "signed_off"].includes(activeLog.status) || activeLog.pass ? "green" : activeLog.status === "error" ? "red" : "orange"}>{historical ? "Historical" : statusLabel}</Label>}</div></CardTitle><CardBody>{runs.length ? <><div className="run-history-controls"><Select aria-label={`${stageLabel} Claude run`} toggle={(toggleRef) => <MenuToggle ref={toggleRef} onClick={() => setRunSelectOpen((open) => !open)} isExpanded={runSelectOpen} isFullWidth><span className="run-select-label"><span>{selectedRun?.label}</span><small>{statusLabel}</small></span></MenuToggle>} isOpen={runSelectOpen} onOpenChange={setRunSelectOpen} selected={selectedRun?.id} onSelect={(_, value) => { setSelectedRunId(value); setRunSelectOpen(false); }} popperProps={{ appendTo: "inline" }}>{runs.map((run) => <SelectOption key={run.id} value={run.id}>{run.label} · {run.log?.status || "complete"}</SelectOption>)}</Select><span className="run-count">{runs.length} {runs.length === 1 ? "run" : "runs"}</span>{historical && <Button variant="link" isInline onClick={() => setSelectedRunId(latestRun.id)}>Return to latest</Button>}</div><div className="log-view-toolbar"><div className="log-view-toggle" role="group" aria-label="Claude output view"><Button size="sm" variant={view === "parsed" ? "secondary" : "plain"} aria-pressed={view === "parsed"} onClick={() => setView("parsed")}>Parsed</Button><Button size="sm" variant={view === "raw" ? "secondary" : "plain"} aria-pressed={view === "raw"} onClick={() => setView("raw")}>Raw</Button></div></div>{stale && <div className="stdout-running"><span>This output is from the previous draft. Assess again after saving your changes.</span></div>}<pre className="live-stdout live-stdout-preview" ref={previewRef} role="button" tabIndex="0" aria-label={`Open full ${viewLabel} log`} onClick={openLog} onKeyDown={handlePreviewKeyDown}>{output}</pre></> : <EmptyState><Title headingLevel="h3" size="md">No Claude runs yet</Title><EmptyStateBody>Runs for this lifecycle group will appear here.</EmptyStateBody></EmptyState>}</CardBody></Card><Modal title={`${selectedRun?.label || "Claude"} · ${viewLabel.toLowerCase()}`} isOpen={isOpen} onClose={() => setIsOpen(false)} variant="large" className="claude-log-modal" actions={<Button variant="primary" onClick={() => setIsOpen(false)}>Close</Button>}><pre className="live-stdout live-stdout-full" ref={fullOutputRef} onScroll={handleFullOutputScroll} aria-live="polite">{output}</pre></Modal></>;
 }
 
 function RfePreview({ preview }) {
@@ -473,7 +513,14 @@ function EpicResults({ feature, onAction, busy }) {
   </>;
 }
 
-function InputPanel({ feature, mode, lifecycleStep, onAction, onAssess, busy, targetVersions }) {
+function StrategySnapshotView({ title, snapshot, emptyMessage }) {
+  if (!snapshot) return <Card><CardTitle>{title}</CardTitle><CardBody><EmptyState><Title headingLevel="h3" size="md">Snapshot unavailable</Title><EmptyStateBody>{emptyMessage}</EmptyStateBody></EmptyState></CardBody></Card>;
+  const metadata = snapshot.metadata || {};
+  const review = metadata.review;
+  return <><Card className="strategy-card"><CardTitle>{title} <Label color={metadata.recovered ? "grey" : "blue"}>{metadata.recovered ? "Recovered" : "Snapshot"}</Label></CardTitle><CardBody><div className="strategy-markdown"><MarkdownContent markdown={typeof snapshot.content === "string" ? snapshot.content : JSON.stringify(snapshot.content, null, 2)} /></div><small className="assessment-source">Captured {snapshot.captured_at} · {snapshot.id}</small></CardBody></Card>{review && (snapshot.stage === "signoff" ? <Card><CardTitle>Sign-off evidence</CardTitle><CardBody><p className="helper">{review.summary || "Strategy signed off."}</p><Label color="green">{review.status || "Signed off"}</Label></CardBody></Card> : <Card><CardTitle>Review evidence</CardTitle><CardBody><StrategyReviewResults review={review} /></CardBody></Card>)}</>;
+}
+
+function InputPanel({ feature, mode, lifecycleStep, stratView, artifactSnapshot, onAction, onAssess, busy, targetVersions }) {
   const [title, setTitle] = useState(feature.title);
   const [rfeInput, setRfeInput] = useState({ ...feature.rfe.input });
   const [smeInput, setSmeInput] = useState(feature.strat?.sme_input || "");
@@ -510,7 +557,13 @@ function InputPanel({ feature, mode, lifecycleStep, onAction, onAssess, busy, ta
     const reviewButtonLabel = strat.sme_input ? "Review strategy (human/local)" : "Run initial CI review (push → review)";
     const ciSimulationAction = canJiraReview || (!showSmeForm && !strat.sme_input);
     const strategyLabel = reviewPassed ? "Reviewed" : strat.refine?.status === "ready" ? "Refined" : strat.strategy_markdown ? "Available" : "Preparing";
-    return <><Card className="strategy-card"><CardTitle>Generated strategy <Label color={reviewPassed ? "green" : "orange"}>{strategyLabel}</Label></CardTitle><CardBody>{strat.strategy_markdown ? <div className="strategy-markdown"><MarkdownContent markdown={strat.strategy_markdown} /></div> : <p className="helper">The strategy will appear after the initial refinement completes.</p>}</CardBody></Card>{showActions && <Card><CardTitle>{showSmeForm ? "Staff Engineer / SME Input" : initialReviewReady ? "Initial CI review" : canJiraReview ? "CI re-evaluation" : "STRAT workflow action"} {showSmeForm ? <Label color="orange">Human-owned</Label> : ciSimulationAction && <Label color="blue">CI simulation</Label>}</CardTitle><CardBody>{showSmeForm ? <><p className="helper">{savedSmeInput ? "Update the SME guidance as needed. Save the revised input, then rerun refinement and review." : "Add constraints, architecture context, or risks. Save input, then refine the strategy before reviewing it again."}</p><TextArea value={smeInput} onChange={(_, value) => setSmeInput(value)} rows={8} placeholder="What should the generated strategy account for?" /></> : <p className="helper">{canJiraReview ? "Refresh the Jira strategy, run CI strategy-refine, push the refined strategy, then run CI strategy-review." : initialReviewReady ? "Push the refined strategy to Jira, then run the initial CI strategy-review." : ciSimulationAction ? "Run the artifact-mode skill that simulates the automated CI stage." : "The refinement is complete. Run the review before continuing."}</p>}<div className="panel-actions">{showSmeForm && <Button variant="secondary" onClick={() => onAction("save_sme_input", { sme_input: smeInput })} isDisabled={!smeInput.trim() || !smeInputDirty || busy || assessmentRunning || phaseRunning}>{actionLabels.save_sme_input}</Button>}{showSmeForm && <Button variant="primary" isLoading={strat.refine?.status === "running"} onClick={() => onAction("refine_strat")} isDisabled={!strat.sme_input || smeInputDirty || busy || assessmentRunning || phaseRunning || !canRefine}>{refineButtonLabel}</Button>}{canReview && <Button variant="secondary" onClick={() => onAction("review_strat")} isDisabled={busy}>{reviewButtonLabel}</Button>}{canJiraReview && <Button variant="primary" isLoading={strat.jira_review?.status === "running"} onClick={() => onAction("jira_review")} isDisabled={busy || phaseRunning}>{actionLabels.jira_review}</Button>}{canPush && <Button variant="secondary" isLoading={strat.push?.status === "running"} onClick={() => onAction("push_strat")} isDisabled={busy || phaseRunning}>{actionLabels.push_strat}</Button>}{canSignoff && <Button variant="primary" isLoading={strat.signoff?.status === "running"} onClick={() => onAction("signoff_strat")} isDisabled={busy || phaseRunning}>{actionLabels.signoff_strat}</Button>}</div></CardBody></Card>}</>;
+    const strategyCard = <Card className="strategy-card"><CardTitle>Generated strategy <Label color={reviewPassed ? "green" : "orange"}>{strategyLabel}</Label></CardTitle><CardBody>{strat.strategy_markdown ? <div className="strategy-markdown"><MarkdownContent markdown={strat.strategy_markdown} /></div> : <p className="helper">The strategy will appear after the initial refinement completes.</p>}</CardBody></Card>;
+    const actionCard = showActions && <Card><CardTitle>{showSmeForm ? "Staff Engineer / SME Input" : initialReviewReady ? "Initial CI review" : canJiraReview ? "CI re-evaluation" : "STRAT workflow action"} {showSmeForm ? <Label color="orange">Human-owned</Label> : ciSimulationAction && <Label color="blue">CI simulation</Label>}</CardTitle><CardBody>{showSmeForm ? <><p className="helper">{savedSmeInput ? "Update the SME guidance as needed. Save the revised input, then rerun refinement and review." : "Add constraints, architecture context, or risks. Save input, then refine the strategy before reviewing it again."}</p><TextArea value={smeInput} onChange={(_, value) => setSmeInput(value)} rows={8} placeholder="What should the generated strategy account for?" /></> : <p className="helper">{canJiraReview ? "Refresh the Jira strategy, run CI strategy-refine, push the refined strategy, then run CI strategy-review." : initialReviewReady ? "Push the refined strategy to Jira, then run the initial CI strategy-review." : ciSimulationAction ? "Run the artifact-mode skill that simulates the automated CI stage." : "The refinement is complete. Run the review before continuing."}</p>}<div className="panel-actions">{showSmeForm && <Button variant="secondary" onClick={() => onAction("save_sme_input", { sme_input: smeInput })} isDisabled={!smeInput.trim() || !smeInputDirty || busy || assessmentRunning || phaseRunning}>{actionLabels.save_sme_input}</Button>}{showSmeForm && <Button variant="primary" isLoading={strat.refine?.status === "running"} onClick={() => onAction("refine_strat")} isDisabled={!strat.sme_input || smeInputDirty || busy || assessmentRunning || phaseRunning || !canRefine}>{refineButtonLabel}</Button>}{canReview && <Button variant="secondary" onClick={() => onAction("review_strat")} isDisabled={busy}>{reviewButtonLabel}</Button>}{canJiraReview && <Button variant="primary" isLoading={strat.jira_review?.status === "running"} onClick={() => onAction("jira_review")} isDisabled={busy || phaseRunning}>{actionLabels.jira_review}</Button>}{canPush && <Button variant="secondary" isLoading={strat.push?.status === "running"} onClick={() => onAction("push_strat")} isDisabled={busy || phaseRunning}>{actionLabels.push_strat}</Button>}{canSignoff && <Button variant="primary" isLoading={strat.signoff?.status === "running"} onClick={() => onAction("signoff_strat")} isDisabled={busy || phaseRunning}>{actionLabels.signoff_strat}</Button>}</div></CardBody></Card>;
+    if (stratView === "initial") return <StrategySnapshotView title="Initial strategy" snapshot={artifactSnapshot} emptyMessage="The original RFE-derived strategy was not retained for this feature." />;
+    if (stratView === "initial-reviewed") return <StrategySnapshotView title="Refined & reviewed strategy" snapshot={artifactSnapshot} emptyMessage="This feature predates initial refinement snapshots. A later strategy cannot safely stand in for it." />;
+    if (stratView === "re-refined") return <><StrategySnapshotView title="Re-refined & re-reviewed strategy" snapshot={artifactSnapshot} emptyMessage="No post-SME refinement and review snapshot is available yet." />{actionCard}</>;
+    if (stratView === "signoff") return <><StrategySnapshotView title="Signed-off strategy" snapshot={artifactSnapshot} emptyMessage="The strategy has not been signed off yet." />{actionCard}</>;
+    return <>{actionCard}{strategyCard}</>;
   }
   if (lifecycleStep?.label === "RFE quality gate (CI)") return <RfeQualityGate feature={feature} onAction={onAction} busy={busy} />;
   if (lifecycleStep?.label === "Create and submit RFE (human/local)" && feature.rfe.state === "Submitted") return <RfeMarkdownDocument feature={feature} />;
@@ -530,8 +583,43 @@ function InputPanel({ feature, mode, lifecycleStep, onAction, onAssess, busy, ta
   return <Card><CardTitle>Business intent <Label color="orange">Human-owned</Label></CardTitle><CardBody><Form><FormGroup label="RFE title" isRequired fieldId="rfe-title"><TextInput id="rfe-title" isRequired value={title} onChange={(_, value) => setTitle(value)} /></FormGroup><FormGroup label="User problem" fieldId="problem"><TextArea id="problem" value={rfeInput.problem || ""} onChange={update("problem")} rows={4} /></FormGroup><FormGroup label="Affected customers" fieldId="customers"><TextInput id="customers" value={rfeInput.customers || ""} onChange={update("customers")} /></FormGroup><FormGroup label="Business justification" fieldId="justification"><TextArea id="justification" value={rfeInput.justification || ""} onChange={update("justification")} /></FormGroup><FormGroup label="Success criteria" fieldId="success"><TextArea id="success" value={rfeInput.success || ""} onChange={update("success")} /></FormGroup></Form><div className="panel-actions"><Button variant="secondary" onClick={() => onAction("confirm_intent", { title, rfe_input: rfeInput })} isDisabled={busy || assessmentRunning || preparationRunning || !rfeDirty || !title.trim()}>{actionLabels.confirm_intent}</Button><Button variant="primary" isLoading={preparationRunning} onClick={() => rfeAction === "run_review" ? onAssess({ rfe_input: rfeInput }) : onAction(rfeAction, { rfe_input: rfeInput })} isDisabled={busy || assessmentRunning || preparationRunning || rfeDirty}>{actionLabels[rfeAction]}</Button></div></CardBody></Card>;
 }
 
+function lifecycleMode(step) {
+  if (/epic/i.test(step?.label || "")) return "epic";
+  if (/STRAT|SME input|CI re-evaluation|Sign off/.test(step?.label || "")) return "strat";
+  return "rfe";
+}
+
+const lifecycleTabLabels = {
+  "Create and submit RFE (human/local)": "Intent & submission",
+  "RFE quality gate (CI)": "Quality gate",
+  "Approval (human)": "Approval",
+  "Create initial STRAT (CI)": "Initial strategy",
+  "SME input (human/local)": "SME input",
+  "CI re-evaluation: refine → review": "CI re-evaluation",
+  "Sign off STRAT (human)": "Sign-off",
+  "Create epics (CI)": "Epic creation",
+};
+
+const stratArtifactTabs = [
+  { key: "initial", label: "Initial strategy", workflowLabel: "Create initial STRAT (CI)" },
+  { key: "initial-reviewed", label: "Refined & reviewed", workflowLabel: "Create initial STRAT (CI)" },
+  { key: "sme", label: "SME input", workflowLabel: "SME input (human/local)" },
+  { key: "re-refined", label: "Re-refined & re-reviewed", workflowLabel: "CI re-evaluation: refine → review" },
+  { key: "signoff", label: "Sign-off", workflowLabel: "Sign off STRAT (human)" },
+];
+
+function stratViewForWorkflowLabel(label) {
+  if (label === "SME input (human/local)") return "sme";
+  if (label === "CI re-evaluation: refine → review") return "re-refined";
+  if (label === "Sign off STRAT (human)") return "signoff";
+  return "initial";
+}
+
 function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialStage, onModeChange, targetVersions }) {
   const [mode, setMode] = useState(initialMode || feature.mode);
+  const [stratView, setStratView] = useState("initial");
+  const [snapshotEntries, setSnapshotEntries] = useState([]);
+  const [artifactSnapshot, setArtifactSnapshot] = useState(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const requestedStage = initialStage == null || initialStage === "" ? null : Number(initialStage);
   const normalizedStage = Number.isInteger(requestedStage) ? requestedStage : null;
@@ -547,8 +635,28 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
   }, [feature.workflow]);
   const currentLifecycleIndex = selectedLifecycleIndex == null ? defaultLifecycleIndex : selectedLifecycleIndex;
   const currentLifecycleStep = workflowSteps[currentLifecycleIndex];
+  const lifecycleTabs = workflowSteps.map((step, index) => ({ step, index })).filter(({ step }) => lifecycleMode(step) === mode);
   useEffect(() => setMode(initialMode || feature.mode), [feature.id, feature.mode, initialMode]);
-  useEffect(() => setSelectedLifecycleIndex(normalizedStage), [feature.id, normalizedStage]);
+  useEffect(() => {
+    let cancelled = false;
+    api(`/api/features/${encodeURIComponent(feature.id)}/snapshots?lifecycle=strat`).then((entries) => { if (!cancelled) setSnapshotEntries(entries); }).catch(() => { if (!cancelled) setSnapshotEntries([]); });
+    return () => { cancelled = true; };
+  }, [feature.id]);
+  useEffect(() => {
+    if (mode !== "strat" || stratView === "sme") { setArtifactSnapshot(null); return undefined; }
+    const preferredStages = stratView === "initial" ? ["initial-strategy"] : stratView === "initial-reviewed" ? ["initial-refined-reviewed"] : stratView === "re-refined" ? ["ci-re-evaluation", "sme-refined-reviewed"] : ["signoff"];
+    const entry = preferredStages.map((stage) => [...snapshotEntries].reverse().find((candidate) => candidate.stage === stage)).find(Boolean);
+    if (!entry) { setArtifactSnapshot(null); return undefined; }
+    let cancelled = false;
+    setArtifactSnapshot(null);
+    api(`/api/features/${encodeURIComponent(feature.id)}/snapshots/${encodeURIComponent(entry.id)}`).then((snapshot) => { if (!cancelled) setArtifactSnapshot(snapshot); }).catch(() => { if (!cancelled) setArtifactSnapshot(null); });
+    return () => { cancelled = true; };
+  }, [feature.id, mode, stratView, snapshotEntries]);
+  useEffect(() => {
+    setSelectedLifecycleIndex(normalizedStage);
+    const routedStep = workflowSteps[normalizedStage];
+    if (routedStep && lifecycleMode(routedStep) === "strat") setStratView(stratViewForWorkflowLabel(routedStep.label));
+  }, [feature.id, normalizedStage]);
   const runAction = async (action, payload = {}) => {
     setBusy(true); setError("");
     try { await onRefresh(feature.id, action, payload); }
@@ -609,6 +717,7 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
     }
     setError("");
     setMode(key);
+    if (key === "strat") setStratView("initial");
     const defaultLabel = key === "strat" ? "Create initial STRAT (CI)" : key === "epic" ? "Create epics (CI)" : "Create and submit RFE (human/local)";
     const index = workflowSteps.findIndex((step) => step.label === defaultLabel);
     setSelectedLifecycleIndex(index >= 0 ? index : null);
@@ -617,12 +726,21 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
   const selectLifecycleStep = (index) => {
     const step = workflowSteps[index];
     if (!step) return;
-    const nextMode = /epic/i.test(step.label) ? "epic" : /STRAT|SME input|CI re-evaluation|Sign off/.test(step.label) ? "strat" : "rfe";
+    const nextMode = lifecycleMode(step);
     if (nextMode === "strat" && !canStrat) return;
     setSelectedLifecycleIndex(index);
     setError("");
     setMode(nextMode);
+    if (nextMode === "strat") setStratView(stratViewForWorkflowLabel(step.label));
     onModeChange?.(nextMode, index);
+  };
+  const selectStratView = (key) => {
+    const tab = stratArtifactTabs.find((candidate) => candidate.key === key);
+    if (!tab) return;
+    setStratView(key);
+    const index = workflowSteps.findIndex((step) => step.label === tab.workflowLabel);
+    if (index >= 0) selectLifecycleStep(index);
+    setStratView(key);
   };
   useEffect(() => {
     if (assessmentStatus !== "running") return undefined;
@@ -673,10 +791,11 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
         </aside>
         <section className="workspace-content">
           <Tabs activeKey={mode} onSelect={(_, key) => selectMode(key)}><Tab eventKey="rfe" title="RFE · product intent" /><Tab eventKey="strat" title="STRAT · refinement" isDisabled={!canStrat} /><Tab eventKey="epic" title="EPICs · decomposition" isDisabled={!canStrat} /></Tabs>
+          {mode === "strat" ? <Tabs className="lifecycle-subtabs" activeKey={stratView} onSelect={(_, key) => selectStratView(key)} aria-label="STRAT artifact history">{stratArtifactTabs.map((tab) => <Tab eventKey={tab.key} key={tab.key} title={tab.label} />)}</Tabs> : <Tabs className="lifecycle-subtabs" activeKey={currentLifecycleIndex} onSelect={(_, index) => selectLifecycleStep(Number(index))} aria-label={`${mode.toUpperCase()} lifecycle steps`}>{lifecycleTabs.map(({ step, index }) => <Tab eventKey={index} key={step.label} title={lifecycleTabLabels[step.label] || step.label} />)}</Tabs>}
           {error && <Alert variant="danger" title={error} isInline className="workspace-alert" />}
           <div className="workspace-content-grid">
-            <main><InputPanel feature={feature} mode={mode} lifecycleStep={currentLifecycleStep} onAction={runAction} onAssess={runAssessment} busy={busy} targetVersions={targetVersions} />{mode === "rfe" && currentLifecycleStep?.label === "Create and submit RFE (human/local)" && <RfePreview preview={feature.rfe.preview} />}</main>
-            <aside id={`workspace-inspector-${feature.id}`} className={`workspace-inspector ${inspectorOpen ? "is-open" : ""}`}><LiveAssessmentLog assessment={feature.rfe.assessment} preparation={feature.rfe.preview} qualityGate={feature.rfe.quality_gate} strat={feature.strat} epics={feature.epics} /><AssessmentResults assessment={feature.rfe.assessment} strat={{ ...feature.strat, epics: feature.epics }} mode={mode} /></aside>
+            <main><InputPanel feature={feature} mode={mode} lifecycleStep={currentLifecycleStep} stratView={stratView} artifactSnapshot={artifactSnapshot} onAction={runAction} onAssess={runAssessment} busy={busy} targetVersions={targetVersions} />{mode === "rfe" && currentLifecycleStep?.label === "Create and submit RFE (human/local)" && <RfePreview preview={feature.rfe.preview} />}</main>
+            <aside id={`workspace-inspector-${feature.id}`} className={`workspace-inspector ${inspectorOpen ? "is-open" : ""}`}><LiveAssessmentLog assessment={feature.rfe.assessment} preparation={feature.rfe.preview} qualityGate={feature.rfe.quality_gate} strat={feature.strat} epics={feature.epics} mode={mode} /><AssessmentResults assessment={feature.rfe.assessment} strat={{ ...feature.strat, epics: feature.epics }} mode={mode} /></aside>
             <button className={`inspector-toggle ${inspectorOpen ? "is-open" : ""}`} type="button" aria-controls={`workspace-inspector-${feature.id}`} aria-expanded={inspectorOpen} onClick={() => setInspectorOpen((open) => !open)}><span aria-hidden="true">{inspectorOpen ? "→" : "←"}</span><span>{inspectorOpen ? "Hide" : "Claude output"}</span></button>
           </div>
         </section>
@@ -707,7 +826,7 @@ export default function App() {
     let cancelled = false;
     setStratOpen(false);
     setError("");
-    if (route.kind === "portfolio") { setSelected(null); setCreating(false); setCreateDraft(null); return; }
+    if (route.kind === "portfolio" || route.kind === "test-editor") { setSelected(null); setCreating(false); setCreateDraft(null); return; }
     if (route.kind === "create") {
       setSelected(null); setCreating(true); setCreateDraft(null);
       if (route.draft) api(`/api/features/${route.draft}`).then((item) => { if (!cancelled) setCreateDraft(item); }).catch((err) => { if (!cancelled) setError(err.message); });
@@ -718,7 +837,7 @@ export default function App() {
     const path = route.kind === "feature" ? `/api/features/${route.id}` : `/api/strats/${route.ticket}`;
     api(path).then((item) => { if (!cancelled) setSelected(item); }).catch((err) => { if (!cancelled) setError(err.message); });
     return () => { cancelled = true; };
-  }, [locationPath]);
+  }, [route.kind, route.id, route.ticket, route.draft]);
   const openFeature = (id) => navigate(`/features/${encodeURIComponent(id)}`);
   const handleDraftSaved = (item) => { setFeatures((current) => current.some((feature) => feature.id === item.id) ? current.map((feature) => feature.id === item.id ? item : feature) : [...current, item]); setCreateDraft(item); const draftPath = `/features/new?draft=${encodeURIComponent(item.id)}`; if (browserLocation() !== draftPath) navigate(draftPath); };
   const assessDraft = async (item) => { const updated = await api(`/api/features/${item.id}/assess`, { method: "POST", body: JSON.stringify({ rfe_input: item.rfe.input }) }); setFeatures((current) => current.map((feature) => feature.id === item.id ? updated : feature)); setCreating(false); setSelected(updated); navigate(`/features/${encodeURIComponent(item.id)}`); return updated; };
@@ -729,9 +848,10 @@ export default function App() {
   const goHome = () => { setSelected(null); setCreating(false); setError(""); navigate("/features"); };
   const workspaceRoute = route.kind === "feature" || route.kind === "strat";
   const modePath = (mode, stage = null) => {
-    const params = new URLSearchParams({ mode: mode === "strat" ? "strat" : "rfe" });
+    const normalizedMode = ["rfe", "strat", "epic"].includes(mode) ? mode : "rfe";
+    const params = new URLSearchParams({ mode: normalizedMode });
     if (stage != null) params.set("stage", String(stage));
     return `/features/${encodeURIComponent(selected.id)}?${params.toString()}`;
   };
-  return <><Header onHome={goHome} onCreate={startCreate} onReview={() => setStratOpen(true)} />{error && !selected && !creating && <Alert variant="danger" title={error} isInline className="global-alert" />}<main>{workspaceRoute ? selected ? <Workspace feature={selected} initialMode={route.mode} initialStage={route.stage} onBack={goHome} onDelete={deleteFeature} onRefresh={refreshFeature} onModeChange={(mode, stage) => navigate(modePath(mode, stage))} targetVersions={targetVersions} /> : <div className="route-loading"><Spinner size="xl" aria-label="Loading feature" /></div> : route.kind === "create" ? <CreateFeatureWorkspace initialDraft={createDraft} onBack={goHome} onDraftSaved={handleDraftSaved} onAssess={assessDraft} /> : <Portfolio features={features} search={search} setSearch={setSearch} onSelect={openFeature} onCreate={startCreate} onReview={() => setStratOpen(true)} loading={loading} />}</main><StratLookupModal isOpen={stratOpen} onClose={() => setStratOpen(false)} onOpen={openStrat} /></>;
+  return <><Header onHome={goHome} onCreate={startCreate} onReview={() => setStratOpen(true)} />{error && !selected && !creating && <Alert variant="danger" title={error} isInline className="global-alert" />}<main>{route.kind === "test-editor" ? <TestEditorPage onBack={goHome} /> : workspaceRoute ? selected ? <Workspace feature={selected} initialMode={route.mode} initialStage={route.stage} onBack={goHome} onDelete={deleteFeature} onRefresh={refreshFeature} onModeChange={(mode, stage) => navigate(modePath(mode, stage))} targetVersions={targetVersions} /> : <div className="route-loading"><Spinner size="xl" aria-label="Loading feature" /></div> : route.kind === "create" ? <CreateFeatureWorkspace initialDraft={createDraft} onBack={goHome} onDraftSaved={handleDraftSaved} onAssess={assessDraft} /> : <Portfolio features={features} search={search} setSearch={setSearch} onSelect={openFeature} onCreate={startCreate} onReview={() => setStratOpen(true)} loading={loading} />}</main><StratLookupModal isOpen={stratOpen} onClose={() => setStratOpen(false)} onOpen={openStrat} /></>;
 }

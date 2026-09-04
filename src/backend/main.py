@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -810,6 +811,211 @@ def hydrate_strategy_markdown(item: dict) -> None:
         item.setdefault("strat", {})["strategy_markdown"] = markdown
 
 
+def _snapshot_markdown(path_value: str | None) -> str:
+    if not path_value:
+        return ""
+    path = Path(path_value)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    try:
+        return strip_frontmatter(path.read_text(encoding="utf-8")).strip()
+    except OSError:
+        return ""
+
+
+def _snapshot_review(review: dict | None) -> dict | None:
+    if not review:
+        return None
+    bounded_keys = (
+        "status", "pass", "score", "total", "summary", "recommendation",
+        "artifact_path", "review_path", "execution_mode", "model",
+    )
+    return {key: review[key] for key in bounded_keys if review.get(key) is not None}
+
+
+def _snapshot_root(item: dict) -> Path:
+    return LOCAL_WORKSPACE_ROOT / item["id"] / "snapshots"
+
+
+def _snapshot_manifest(item: dict) -> dict:
+    path = _snapshot_root(item) / "manifest.json"
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        manifest = {"version": 1, "feature_id": item["id"], "snapshots": []}
+    manifest.setdefault("snapshots", [])
+    changed = False
+    for entry in manifest["snapshots"]:
+        metadata = entry.get("metadata") or {}
+        for evidence_key in ("review", "evidence", "assessment", "quality_gate"):
+            evidence = metadata.get(evidence_key)
+            if isinstance(evidence, dict):
+                for unbounded_key in ("markdown", "stdout", "parsed_stdout", "criteria"):
+                    if unbounded_key in evidence:
+                        evidence.pop(unbounded_key, None)
+                        changed = True
+    if changed:
+        path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
+def capture_artifact_snapshot(
+    item: dict,
+    lifecycle: str,
+    stage: str,
+    content: str | dict | list,
+    *,
+    media_type: str = "text/markdown",
+    metadata: dict | None = None,
+) -> dict | None:
+    """Write an immutable artifact version and append lightweight metadata."""
+    if not item.get("id", "").startswith("feature-") or content in (None, "", {}, []):
+        return None
+    root = _snapshot_root(item)
+    manifest_path = root / "manifest.json"
+    manifest = _snapshot_manifest(item)
+    bounded_metadata = metadata or {}
+    serialized = json.dumps(content, indent=2, sort_keys=True) if media_type == "application/json" else str(content).strip() + "\n"
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    existing = next((entry for entry in reversed(manifest["snapshots"]) if entry.get("lifecycle") == lifecycle and entry.get("stage") == stage and entry.get("content_hash") == digest), None)
+    if existing:
+        return existing
+    snapshot_id = f"snapshot-{uuid.uuid4().hex}"
+    extension = "json" if media_type == "application/json" else "md"
+    artifact_path = root / lifecycle / f"{stage}-{snapshot_id.removeprefix('snapshot-')[:12]}.{extension}"
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_text(serialized, encoding="utf-8")
+    predecessor = next((entry["id"] for entry in reversed(manifest["snapshots"]) if entry.get("lifecycle") == lifecycle), None)
+    entry = {
+        "id": snapshot_id,
+        "lifecycle": lifecycle,
+        "stage": stage,
+        "captured_at": now(),
+        "content_hash": digest,
+        "media_type": media_type,
+        "artifact_path": str(artifact_path.relative_to(PROJECT_ROOT)),
+        "metadata": bounded_metadata,
+        "source_snapshot_ids": [predecessor] if predecessor else [],
+    }
+    manifest["snapshots"].append(entry)
+    root.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return entry
+
+
+def _combined_snapshot_markdown(**sections: object) -> str:
+    parts = []
+    labels = {
+        "source_rfe_markdown": "Source RFE",
+        "strategy_markdown": "Strategy",
+        "sme_input": "Staff Engineer / SME Input",
+    }
+    for key, label in labels.items():
+        value = sections.get(key)
+        if value:
+            parts.append(f"# {label}\n\n{str(value).strip()}")
+    return "\n\n---\n\n".join(parts)
+
+
+def capture_strat_snapshot(item: dict, name: str, **values: object) -> dict | None:
+    metadata = {"recovered": bool(values.get("recovered"))}
+    if values.get("artifact_path"):
+        metadata["source_artifact_path"] = values["artifact_path"]
+    review = values.get("review") or values.get("evidence")
+    content = _combined_snapshot_markdown(**values)
+    if isinstance(review, dict):
+        metadata["review"] = _snapshot_review(review)
+        if review.get("markdown"):
+            content = f"{content}\n\n---\n\n# Review\n\n{review['markdown'].strip()}"
+    return capture_artifact_snapshot(item, "strat", name.replace("_", "-"), content, metadata=metadata)
+
+
+def _rfe_intent_markdown(item: dict) -> str:
+    inputs = (item.get("rfe") or {}).get("input", {})
+    return f"""# {item.get('title', 'Untitled feature')}
+
+## Problem Statement
+
+{inputs.get('problem', '')}
+
+## Affected Customers
+
+{inputs.get('customers', '')}
+
+## Business Justification
+
+{inputs.get('justification', '')}
+
+## Success Criteria
+
+{inputs.get('success', '')}
+
+## Priority
+
+{inputs.get('priority', 'Normal')}
+"""
+
+
+def sync_feature_snapshots(item: dict) -> bool:
+    """Capture every currently available bounded lifecycle artifact."""
+    before = len(_snapshot_manifest(item)["snapshots"]) if item.get("id", "").startswith("feature-") else 0
+    rfe = item.get("rfe") or {}
+    preview = rfe.get("preview") or {}
+    assessment = rfe.get("assessment") or {}
+    review = preview.get("review") or {}
+    gate = rfe.get("quality_gate") or {}
+    intent_markdown = _rfe_intent_markdown(item)
+    capture_artifact_snapshot(item, "rfe", "intent", intent_markdown, metadata={"state": rfe.get("state", "Draft")})
+    if assessment and assessment.get("status") != "running":
+        capture_artifact_snapshot(item, "rfe", "assessed", intent_markdown, metadata={"assessment": _snapshot_review(assessment)})
+    if preview.get("markdown"):
+        capture_artifact_snapshot(item, "rfe", "prepared", preview["markdown"], metadata={"status": preview.get("status")})
+    if review and review.get("status") != "running" and preview.get("markdown"):
+        capture_artifact_snapshot(item, "rfe", "reviewed", preview["markdown"], metadata={"review": _snapshot_review(review)})
+    if rfe.get("state") == "Submitted" and preview.get("markdown"):
+        capture_artifact_snapshot(item, "rfe", "submitted", preview["markdown"], metadata={"jira_key": rfe.get("key")})
+    if gate and gate.get("status") != "running" and preview.get("markdown"):
+        capture_artifact_snapshot(item, "rfe", "quality-gated", preview["markdown"], metadata={"quality_gate": _snapshot_review(gate)})
+
+    strat = item.get("strat") or {}
+    embedded = strat.pop("snapshots", {})
+    for name, snapshot in embedded.items():
+        capture_strat_snapshot(item, name, **snapshot)
+    if strat.get("key"):
+        rfe_source = preview.get("markdown", "") or intent_markdown
+        capture_strat_snapshot(item, "initial_strategy", source_rfe_markdown=rfe_source, recovered=True)
+        if strat.get("sme_input"):
+            capture_strat_snapshot(item, "sme_input", sme_input=strat["sme_input"], recovered=True)
+        refine = strat.get("refine") or {}
+        strat_review = strat.get("review") or {}
+        if strat.get("sme_input") and refine.get("execution_mode") == "human/local":
+            capture_strat_snapshot(item, "sme_refined_reviewed", strategy_markdown=refine.get("markdown") or strat.get("strategy_markdown", ""), review=strat_review, recovered=True)
+        jira_review = strat.get("jira_review") or {}
+        if jira_review:
+            capture_strat_snapshot(item, "ci_re_evaluation", strategy_markdown=strat.get("strategy_markdown", ""), review=jira_review, recovered=True)
+        signoff = strat.get("signoff") or {}
+        if signoff.get("status") == "signed_off":
+            capture_strat_snapshot(item, "signoff", strategy_markdown=strat.get("strategy_markdown", ""), evidence=signoff, recovered=True)
+
+    epics = item.get("epics") or {}
+    signed_off = next((entry for entry in reversed(_snapshot_manifest(item)["snapshots"]) if entry.get("lifecycle") == "strat" and entry.get("stage") == "signoff"), None)
+    if epics and signed_off:
+        content = _snapshot_markdown(signed_off.get("artifact_path"))
+        capture_artifact_snapshot(item, "epics", "source-strategy", content, metadata={"strat_key": strat.get("key")})
+    if epics.get("decomposition_markdown"):
+        capture_artifact_snapshot(item, "epics", "decomposition", epics["decomposition_markdown"], metadata={"status": epics.get("status")})
+    if epics.get("review_markdown"):
+        capture_artifact_snapshot(item, "epics", "reviewed-decomposition", epics["review_markdown"], metadata={"status": epics.get("status")})
+    if epics.get("jira_epics"):
+        capture_artifact_snapshot(item, "epics", "submitted", epics["jira_epics"], media_type="application/json", metadata={"status": epics.get("status")})
+    after = len(_snapshot_manifest(item)["snapshots"]) if item.get("id", "").startswith("feature-") else before
+    return after != before or bool(embedded)
+
+
+def backfill_strat_snapshots(item: dict) -> bool:
+    return sync_feature_snapshots(item)
+
+
 def recover_cancelled_strat_refinement(item: dict) -> None:
     """Make a cancelled SME-driven refinement retryable after a restart."""
     strat = item.get("strat") or {}
@@ -1000,7 +1206,13 @@ def load_persisted_features() -> None:
         )
         hydrate_strategy_markdown(item)
         hydrate_strat_review(item)
+        snapshots_added = backfill_strat_snapshots(item)
         FEATURES[feature_id] = item
+        if snapshots_added:
+            try:
+                metadata_path.write_text(json.dumps(item, indent=2), encoding="utf-8")
+            except OSError:
+                pass
 
 
 load_persisted_features()
@@ -1070,6 +1282,7 @@ def get_feature(feature_id: str) -> dict:
         raise HTTPException(status_code=404, detail=f"Feature {feature_id} was not found")
     hydrate_strategy_markdown(item)
     hydrate_strat_review(item)
+    backfill_strat_snapshots(item)
     return item
 
 
@@ -1194,6 +1407,7 @@ def _refresh_submitted_feature(feature_id: str) -> None:
 def persist_feature(item: dict) -> None:
     if not item.get("id", "").startswith("feature-"):
         return
+    sync_feature_snapshots(item)
     feature_dir = LOCAL_WORKSPACE_ROOT / item["id"]
     feature_dir.mkdir(parents=True, exist_ok=True)
     (feature_dir / f"RFE-{item['id']}.md").write_text(rfe_markdown(item), encoding="utf-8")
@@ -1552,6 +1766,35 @@ async def read_feature(feature_id: str) -> dict:
     item = get_feature(feature_id)
     _resume_initial_strat_refinement(item)
     return item
+
+
+@app.get("/api/features/{feature_id}/snapshots")
+def list_feature_snapshots(feature_id: str, lifecycle: str | None = None) -> list[dict]:
+    item = get_feature(feature_id)
+    sync_feature_snapshots(item)
+    entries = _snapshot_manifest(item)["snapshots"]
+    if lifecycle:
+        entries = [entry for entry in entries if entry.get("lifecycle") == lifecycle]
+    return entries
+
+
+@app.get("/api/features/{feature_id}/snapshots/{snapshot_id}")
+def read_feature_snapshot(feature_id: str, snapshot_id: str) -> dict:
+    item = get_feature(feature_id)
+    manifest = _snapshot_manifest(item)
+    entry = next((candidate for candidate in manifest["snapshots"] if candidate.get("id") == snapshot_id), None)
+    if not entry:
+        raise HTTPException(status_code=404, detail=f"Snapshot {snapshot_id} was not found")
+    path = (PROJECT_ROOT / entry["artifact_path"]).resolve()
+    root = _snapshot_root(item).resolve()
+    if not path.is_relative_to(root):
+        raise HTTPException(status_code=409, detail="Snapshot artifact path is outside the feature workspace")
+    try:
+        raw_content = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Snapshot artifact is unavailable") from exc
+    content: object = json.loads(raw_content) if entry.get("media_type") == "application/json" else raw_content
+    return {**entry, "content": content}
 
 
 @app.get("/api/strats/{strat_key}")
@@ -1934,18 +2177,35 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
             raise HTTPException(status_code=422, detail="SME input cannot be empty")
         local_strategy_path = LOCAL_WORKSPACE_ROOT / feature_id / "local" / "strat-tasks" / f"{item['strat']['key']}.md"
         if not local_strategy_path.exists():
+            pull = {"status": "running", "stdout": [], "parsed_stdout": []}
+            item["strat"]["pull"] = pull
+            persist_feature(item)
+
+            def on_pull_event(raw_line: str, parsed_line: str) -> None:
+                append_strategy_phase_output(item, "pull", raw_line, parsed_line)
+                item["updated_at"] = now()
+                persist_feature(item)
+
             try:
-                item["strat"]["pull"] = await pull_local_strategy(
+                result = await pull_local_strategy(
                     feature_id,
                     item["strat"]["key"],
+                    on_event=on_pull_event,
                 )
             except Exception as exc:
+                pull.update({"status": "error", "summary": str(exc)})
+                persist_feature(item)
                 raise HTTPException(status_code=502, detail=f"Could not pull the STRAT for SME input: {exc}") from exc
+            result["stdout"] = pull.get("stdout", [])
+            result["parsed_stdout"] = pull.get("parsed_stdout", [])
+            item["strat"]["pull"] = result
+            persist_feature(item)
         try:
             _save_strategy_sme_input(item, request.sme_input)
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Could not save SME input: {exc}") from exc
         item["strat"]["sme_input"] = request.sme_input.strip()
+        capture_strat_snapshot(item, "sme_input", sme_input=item["strat"]["sme_input"])
         hydrate_strategy_markdown(item)
         if item["strat"].get("review"):
             item["strat"]["review"]["stale"] = True
@@ -2035,29 +2295,7 @@ async def delete_feature(feature_id: str) -> dict:
 
 
 def rfe_markdown(item: dict) -> str:
-    inputs = item["rfe"].get("input", {})
-    return f"""# {item['title']}
-
-## Problem Statement
-
-{inputs.get('problem', '')}
-
-## Affected Customers
-
-{inputs.get('customers', '')}
-
-## Business Justification
-
-{inputs.get('justification', '')}
-
-## Success Criteria
-
-{inputs.get('success', '')}
-
-## Priority
-
-{inputs.get('priority', 'Normal')}
-"""
+    return _rfe_intent_markdown(item)
 
 
 def append_prepare_output(item: dict, raw_line: str, parsed_line: str) -> None:
@@ -2317,6 +2555,13 @@ async def _run_strategy_create_job(feature_id: str, job_id: str, rfe_key: str) -
         item["rfe"].get("product_documentation_required"),
     )
     item["activity"].insert(0, activity(f"{item['rfe']['key']} cloned into {result['jira_key']}", "done"))
+    capture_strat_snapshot(
+        item,
+        "initial_strategy",
+        source_rfe_markdown=((item.get("rfe") or {}).get("preview") or {}).get("markdown", ""),
+        strategy_markdown=_snapshot_markdown(result.get("artifact_path")),
+        artifact_path=result.get("artifact_path"),
+    )
     persist_feature(item)
     _start_strat_phase(item, feature_id, "refine")
 
@@ -2409,10 +2654,22 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
         if local_path.exists() and not initial_review:
             item["strat"]["strategy_markdown"] = _strip_frontmatter(local_path.read_text(encoding="utf-8")).strip()
         if initial_review:
+            capture_strat_snapshot(
+                item,
+                "initial_refined_reviewed",
+                strategy_markdown=item["strat"].get("strategy_markdown", ""),
+                review=result,
+            )
             item["strat"]["state"] = "Needs SME input"
             item["state"] = "STRAT needs SME input"
             item["next_action"] = "Add Staff Engineer / SME Input"
         elif result.get("pass"):
+            capture_strat_snapshot(
+                item,
+                "sme_refined_reviewed",
+                strategy_markdown=item["strat"].get("strategy_markdown", ""),
+                review=result,
+            )
             # This is the local review result.  Even a passing local review
             # must be followed by a Jira push and review before signoff.
             item["strat"]["state"] = "Ready to push to Jira"
@@ -2438,6 +2695,12 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
 
     if phase == "jira_review":
         item["strat"]["jira_review"] = result
+        capture_strat_snapshot(
+            item,
+            "ci_re_evaluation",
+            strategy_markdown=item["strat"].get("strategy_markdown", ""),
+            review=result,
+        )
         item["strat"]["ci_label"] = "strat-creator-rubric-pass" if result.get("pass") else "strat-creator-needs-attention"
         # CI is isolated from the human workspace. The signoff skill performs
         # the pull when the human is ready to sign off; do not block Jira
@@ -2460,6 +2723,12 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
         persist_feature(item)
         return
 
+    capture_strat_snapshot(
+        item,
+        "signoff",
+        strategy_markdown=_snapshot_markdown(result.get("artifact_path")) or item["strat"].get("strategy_markdown", ""),
+        evidence=result,
+    )
     item["strat"]["state"] = "Feature ready"
     item["state"] = "STRAT feature-ready"
     item["next_action"] = "Create epics (CI)"
