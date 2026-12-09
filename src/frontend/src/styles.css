@@ -231,3 +231,7 @@ body { margin: 0; background: #f4f6f8; color: #17212b; }
 .gate-submission { margin-top: 14px; color: #53616c; font-size: 11px; }
 .gate-submission summary { cursor: pointer; color: #22384b; font-weight: 600; }
 .gate-submission pre { max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 4px; background: #17212b; color: #d9e7ef; font: 10px/1.5 "Red Hat Mono", monospace; white-space: pre; }
+.workflow-step.skipped { opacity: .62; }
+.workflow-step.skipped .workflow-marker { color: #6f7b87; }
+.workflow-skill.skipped { color: #8a96a0; text-decoration: line-through; }
+.verdict-source { display: block; margin-top: 4px; color: #217a50; }

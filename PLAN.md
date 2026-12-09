@@ -47,6 +47,7 @@ Prototype a single workspace where a human reviews an existing STRAT or starts a
 - [Feature reads fail after STRAT clone](docs/bugs/fixed/epic-state-none-after-strat-clone.md)
 - [Snapshot history lost; initial strategy unavailable](docs/bugs/fixed/snapshot-manifest-history-lost.md)
 - [Quality gate summary unformatted](docs/bugs/fixed/quality-gate-summary-unformatted.md)
+- [SME-round STRAT review crashes on completion](docs/bugs/fixed/sme-review-completion-nameerror.md)
 
 ## Decisions
 
@@ -55,6 +56,7 @@ Prototype a single workspace where a human reviews an existing STRAT or starts a
 - [ADR-0003 — Add a minimal full-stack slice](docs/decisions/ADR-0003-minimal-full-stack-slice.md)
 - [ADR-0004 — Preserve immutable strategy snapshots](docs/decisions/ADR-0004-immutable-strategy-snapshots.md)
 - [ADR-0005 — Use a file-backed lifecycle artifact ledger](docs/decisions/ADR-0005-file-backed-lifecycle-artifacts.md)
+- [ADR-0006 — Carry a passing SME review verdict to Jira instead of re-running CI](docs/decisions/ADR-0006-carry-sme-review-verdict.md)
 
 ## Notes
 

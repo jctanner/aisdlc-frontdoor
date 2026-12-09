@@ -283,6 +283,120 @@ def _jira_search(jql: str) -> list[dict]:
     return result.get("issues", [])
 
 
+def _jira_attach(issue_key: str, path: Path) -> None:
+    """Attach a file to a Jira issue (multipart upload)."""
+    server = os.getenv("JIRA_SERVER", "").rstrip("/")
+    if not server:
+        raise RuntimeError("JIRA_SERVER is not configured")
+    boundary = uuid.uuid4().hex
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
+        "Content-Type: text/markdown\r\n\r\n"
+    ).encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    credentials = base64.b64encode(f"{os.getenv('JIRA_USER', '')}:{os.getenv('JIRA_TOKEN', '')}".encode()).decode()
+    request = urllib.request.Request(
+        f"{server}/rest/api/2/issue/{issue_key}/attachments",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Basic {credentials}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "X-Atlassian-Token": "no-check",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        response.read()
+
+
+def _local_strategy_sha256(feature_id: str, strat_key: str) -> str | None:
+    """Hash of the local strategy's body (frontmatter excluded), or None."""
+    path = LOCAL_WORKSPACE_ROOT / feature_id / "local" / "strat-tasks" / f"{strat_key}.md"
+    if not path.exists():
+        return None
+    return hashlib.sha256(strip_frontmatter(path.read_text(encoding="utf-8")).strip().encode("utf-8")).hexdigest()
+
+
+def _plugin_revisions() -> dict:
+    """Plugin commits baked into the image, when the deployment provides them."""
+    lock = os.getenv("FRONTDOOR_PLUGINS_LOCK")
+    if not lock or not Path(lock).is_file():
+        return {}
+    try:
+        data = json.loads(Path(lock).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {entry.get("name"): entry.get("patched_commit") for entry in data.get("plugins", []) if entry.get("name")}
+
+
+def _carry_sme_review_verdict(item: dict, feature_id: str, strat_key: str) -> tuple[dict | None, str]:
+    """Publish the passing SME-round review as the Jira verdict after a push.
+
+    The service ran that review with the same pinned plugins, model and
+    rubric that a CI re-evaluation would use, on the content now in Jira, so
+    repeating refine and review in CI adds nothing. Carry the verdict only
+    when the pushed strategy is byte-for-byte the reviewed one; otherwise
+    the caller falls back to the CI re-evaluation.
+    Returns (provenance, "") on success or (None, reason).
+    """
+    strat = item.get("strat") or {}
+    review = strat.get("review") or {}
+    if not review.get("pass") or review.get("stale") or review.get("execution_mode") != "human/local":
+        return None, "the latest review is not a current, passing SME-round review"
+    reviewed = review.get("strategy_sha256")
+    pushed = _local_strategy_sha256(feature_id, strat_key)
+    if not reviewed or reviewed != pushed:
+        return None, "the pushed strategy differs from the reviewed one"
+    review_path = PROJECT_ROOT / review["artifact_path"] if review.get("artifact_path") else None
+    if not review_path or not review_path.is_file():
+        return None, "the review file is missing"
+    provenance = {
+        "source": "sme-review",
+        "strategy_sha256": reviewed,
+        "review_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
+        "review_job_id": review.get("job_id"),
+        "score": review.get("score"),
+        "model": os.getenv("STRAT_MODEL") or os.getenv("ANTHROPIC_DEFAULT_OPUS_MODEL") or "",
+        "plugins": _plugin_revisions(),
+        "published_at": now(),
+    }
+    comment = "\n".join([
+        f"[AI SDLC Front Door] Strategy review - APPROVE (score {review.get('score') or '?'}/8)",
+        "",
+        "Verdict from the Staff Engineer / SME refinement review, published with the pushed strategy.",
+        "CI re-evaluation was skipped: the pushed strategy is the reviewed one.",
+        f"Strategy SHA-256: {reviewed}",
+        f"Review: attached {review_path.name} (SHA-256 {provenance['review_sha256']})",
+        f"Model: {provenance['model'] or 'default'}",
+        "Plugins: " + (", ".join(f"{name}@{(commit or '')[:12]}" for name, commit in provenance["plugins"].items()) or "unrecorded"),
+    ])
+    try:
+        _jira_attach(strat_key, review_path)
+        _jira_request(f"/rest/api/2/issue/{strat_key}/comment", payload={"body": comment})
+        _jira_request(
+            f"/rest/api/2/issue/{strat_key}",
+            payload={"update": {"labels": [{"remove": "strat-creator-needs-attention"}, {"add": "strat-creator-rubric-pass"}]}},
+            method="PUT",
+        )
+        labels = _jira_strategy_labels(strat_key)
+    except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
+        return None, f"publishing the verdict to Jira failed: {exc}"
+    if "strat-creator-rubric-pass" not in labels or "strat-creator-needs-attention" in labels:
+        return None, "Jira did not show the rubric-pass label after publication"
+    return provenance, ""
+
+
+def _annotate_workflow(item: dict, steps: list[dict]) -> list[dict]:
+    """Show the CI re-evaluation as skipped when the SME review verdict was carried."""
+    if ((item.get("strat") or {}).get("verdict") or {}).get("source") != "sme-review":
+        return steps
+    for step in steps:
+        if step.get("label") == "CI re-evaluation: refine → review" and step.get("state") == "done":
+            step["state"] = "skipped"
+            step["skill_states"] = ["skipped"] * len(step.get("skills") or [])
+    return steps
+
+
 def _jira_epic_snapshot(strat_key: str) -> dict:
     """Read child RHAI Epics through Jira REST for lifecycle reconciliation."""
     issues = _jira_search(f"parent = {strat_key} AND issuetype = Epic ORDER BY created ASC")
@@ -1435,7 +1549,7 @@ def _refresh_submitted_feature(feature_id: str) -> None:
         persist_feature(current)
     _refresh_epic_state(current)
     preview = current["rfe"].get("preview") or {}
-    refreshed_workflow = workflow(
+    refreshed_workflow = _annotate_workflow(current, workflow(
         current["rfe"]["state"],
         (current.get("strat") or {}).get("state") if current.get("strat") else None,
         current["rfe"].get("target_version"),
@@ -1443,7 +1557,7 @@ def _refresh_submitted_feature(feature_id: str) -> None:
         preview.get("status"),
         (preview.get("review") or {}).get("status"),
         current["rfe"].get("product_documentation_required"),
-    )
+    ))
     if current.get("workflow") != refreshed_workflow:
         current["workflow"] = refreshed_workflow
         persist_feature(current)
@@ -2698,7 +2812,7 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
         # completed CI review in a running state.
         local_path = LOCAL_WORKSPACE_ROOT / feature_id / "local" / "strat-tasks" / f"{strat_key}.md"
         if local_path.exists() and not initial_review:
-            item["strat"]["strategy_markdown"] = _strip_frontmatter(local_path.read_text(encoding="utf-8")).strip()
+            item["strat"]["strategy_markdown"] = strip_frontmatter(local_path.read_text(encoding="utf-8")).strip()
         if initial_review:
             capture_strat_snapshot(
                 item,
@@ -2710,14 +2824,17 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
             item["state"] = "STRAT needs SME input"
             item["next_action"] = "Add Staff Engineer / SME Input"
         elif result.get("pass"):
+            # Bind the verdict to the exact strategy text it reviewed, so the
+            # push can carry it to Jira instead of re-running CI.
+            item["strat"]["review"]["strategy_sha256"] = _local_strategy_sha256(feature_id, strat_key)
             capture_strat_snapshot(
                 item,
                 "sme_refined_reviewed",
                 strategy_markdown=item["strat"].get("strategy_markdown", ""),
                 review=result,
             )
-            # This is the local review result.  Even a passing local review
-            # must be followed by a Jira push and review before signoff.
+            # A passing SME-round review is published with the push; CI
+            # re-evaluation runs only if the pushed strategy differs.
             item["strat"]["state"] = "Ready to push to Jira"
             item["state"] = "STRAT ready to push"
             item["next_action"] = "Push strategy to Jira"
@@ -2731,16 +2848,30 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
         return
 
     if phase == "push":
+        provenance, reason = _carry_sme_review_verdict(item, feature_id, strat_key)
+        if provenance:
+            item["strat"]["ci_label"] = "strat-creator-rubric-pass"
+            item["strat"]["verdict"] = provenance
+            # An earlier CI re-evaluation judged older content; it no longer applies.
+            item["strat"].pop("jira_review", None)
+            item["strat"]["state"] = "Ready for sign-off"
+            item["state"] = "STRAT ready for sign-off"
+            item["next_action"] = "Sign off STRAT"
+            item["activity"].insert(0, activity("Strategy pushed to Jira with its SME review verdict (rubric pass); CI re-evaluation skipped because Jira holds the reviewed strategy", "done"))
+            persist_feature(item)
+            return
         item["strat"]["ci_label"] = None
+        item["strat"].pop("verdict", None)
         item["strat"]["state"] = "Awaiting Jira review"
         item["state"] = "STRAT awaiting Jira review"
         item["next_action"] = "Run CI re-evaluation (refine → review)"
-        item["activity"].insert(0, activity("Strategy pushed to Jira for review", "waiting"))
+        item["activity"].insert(0, activity(f"Strategy pushed to Jira; CI re-evaluation required because {reason}", "waiting"))
         persist_feature(item)
         return
 
     if phase == "jira_review":
         item["strat"]["jira_review"] = result
+        item["strat"].pop("verdict", None)
         capture_strat_snapshot(
             item,
             "ci_re_evaluation",
