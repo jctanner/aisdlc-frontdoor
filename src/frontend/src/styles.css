@@ -226,3 +226,8 @@ body { margin: 0; background: #f4f6f8; color: #17212b; }
   .workspace-content-grid > .workspace-inspector { width: calc(100% - 24px); max-height: calc(100vh - 135px); padding-left: 12px; }
   .workspace-inspector.is-open + .inspector-toggle { right: calc(100% - 24px); }
 }
+.gate-report { max-height: 520px; overflow: auto; margin-top: 16px; padding: 4px 16px 10px; border: 1px solid #d7e0e7; border-radius: 6px; background: #fbfcfd; }
+.gate-report .markdown-content { font-size: 12px; }
+.gate-submission { margin-top: 14px; color: #53616c; font-size: 11px; }
+.gate-submission summary { cursor: pointer; color: #22384b; font-weight: 600; }
+.gate-submission pre { max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 4px; background: #17212b; color: #d9e7ef; font: 10px/1.5 "Red Hat Mono", monospace; white-space: pre; }

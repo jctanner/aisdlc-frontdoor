@@ -1013,8 +1013,13 @@ async def _run_logged_cli_command(
     environment: dict[str, str],
     on_event: Callable[[str, str], None] | None = None,
     idle_timeout: float | None = None,
+    result_holder: dict[str, str] | None = None,
 ) -> str:
-    """Run Claude or a plugin helper with the portal's logging/sandbox path."""
+    """Run Claude or a plugin helper with the portal's logging/sandbox path.
+
+    When ``result_holder`` is given, the final Claude ``result`` text is
+    stored under its ``"result"`` key.
+    """
     claude_run = _prepare_claude_run(feature_id, skill_name, mode)
     raw_log = claude_run.raw_log
     try:
@@ -1044,6 +1049,8 @@ async def _run_logged_cli_command(
                 text = line
             else:
                 text = _cli_event_text(payload)
+                if result_holder is not None and isinstance(payload, dict) and payload.get("type") == "result":
+                    result_holder["result"] = str(payload.get("result") or "")
             output_text += f"\n{text or line}"
             if on_event:
                 parsed_text = "" if isinstance(payload, dict) and payload.get("type") == "result" else text
@@ -1229,7 +1236,10 @@ artifacts, and temporary state under this workspace.
         RFE_ASSESS_PLUGIN_ROOT=str(ASSESS_RFE_PLUGIN),
         RFE_SKIP_BOOTSTRAP="1",
     )
-    output = await _run_logged_cli_command(feature_id, "rfe-auto-fix", "ci", command, run_dir, environment, on_event)
+    auto_fix_result: dict[str, str] = {}
+    output = await _run_logged_cli_command(
+        feature_id, "rfe-auto-fix", "ci", command, run_dir, environment, on_event, result_holder=auto_fix_result,
+    )
 
     dependency_site_packages = _dependency_site_packages("yaml")
     submit_environment = dict(environment)
@@ -1256,7 +1266,15 @@ artifacts, and temporary state under this workspace.
         submit_environment,
         on_event,
     )
-    return {"status": "completed", "summary": (submit_output or output)[-3000:]}
+    report = auto_fix_result.get("result", "").strip()
+    return {
+        "status": "completed",
+        "summary": (report or submit_output or output)[-3000:],
+        # The auto-fix agent's own Markdown report, and the fixed-width text
+        # that submit.py prints; the UI renders them differently.
+        "report": report[-8000:],
+        "submission_output": submit_output.strip()[-3000:],
+    }
 
 
 async def create_strategy(

@@ -45,6 +45,8 @@ Prototype a single workspace where a human reviews an existing STRAT or starts a
 - [SME pull missing from console history](docs/bugs/fixed/sme-pull-missing-from-console.md)
 - [EPIC tab resets to RFE](docs/bugs/fixed/epic-tab-route-reset.md)
 - [Feature reads fail after STRAT clone](docs/bugs/fixed/epic-state-none-after-strat-clone.md)
+- [Snapshot history lost; initial strategy unavailable](docs/bugs/fixed/snapshot-manifest-history-lost.md)
+- [Quality gate summary unformatted](docs/bugs/fixed/quality-gate-summary-unformatted.md)
 
 ## Decisions
 

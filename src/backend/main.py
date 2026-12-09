@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import uuid
 import urllib.error
 import urllib.request
@@ -840,12 +841,37 @@ def _snapshot_root(item: dict) -> Path:
     return LOCAL_WORKSPACE_ROOT / item["id"] / "snapshots"
 
 
+# Snapshot manifests are read-modify-written by request handlers and
+# background agent tasks. Serialize that, and replace the file atomically so a
+# reader never sees a partial write.
+SNAPSHOT_LOCK = threading.RLock()
+
+
+def _write_json_atomic(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+
+
 def _snapshot_manifest(item: dict) -> dict:
+    with SNAPSHOT_LOCK:
+        return _load_snapshot_manifest(item)
+
+
+def _load_snapshot_manifest(item: dict) -> dict:
     path = _snapshot_root(item) / "manifest.json"
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         manifest = {"version": 1, "feature_id": item["id"], "snapshots": []}
+    else:
+        try:
+            manifest = json.loads(text)
+        except json.JSONDecodeError as exc:
+            # Never start a fresh manifest over an unreadable one: that silently
+            # drops every recorded snapshot.
+            raise RuntimeError(f"Snapshot manifest {path} is not valid JSON; refusing to replace its history") from exc
     manifest.setdefault("snapshots", [])
     changed = False
     for entry in manifest["snapshots"]:
@@ -858,7 +884,7 @@ def _snapshot_manifest(item: dict) -> dict:
                         evidence.pop(unbounded_key, None)
                         changed = True
     if changed:
-        path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        _write_json_atomic(path, manifest)
     return manifest
 
 
@@ -874,9 +900,22 @@ def capture_artifact_snapshot(
     """Write an immutable artifact version and append lightweight metadata."""
     if not item.get("id", "").startswith("feature-") or content in (None, "", {}, []):
         return None
+    with SNAPSHOT_LOCK:
+        return _capture_artifact_snapshot(item, lifecycle, stage, content, media_type=media_type, metadata=metadata)
+
+
+def _capture_artifact_snapshot(
+    item: dict,
+    lifecycle: str,
+    stage: str,
+    content: str | dict | list,
+    *,
+    media_type: str,
+    metadata: dict | None,
+) -> dict | None:
     root = _snapshot_root(item)
     manifest_path = root / "manifest.json"
-    manifest = _snapshot_manifest(item)
+    manifest = _load_snapshot_manifest(item)
     bounded_metadata = metadata or {}
     serialized = json.dumps(content, indent=2, sort_keys=True) if media_type == "application/json" else str(content).strip() + "\n"
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
@@ -901,8 +940,7 @@ def capture_artifact_snapshot(
         "source_snapshot_ids": [predecessor] if predecessor else [],
     }
     manifest["snapshots"].append(entry)
-    root.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _write_json_atomic(manifest_path, manifest)
     return entry
 
 
@@ -985,8 +1023,13 @@ def sync_feature_snapshots(item: dict) -> bool:
     for name, snapshot in embedded.items():
         capture_strat_snapshot(item, name, **snapshot)
     if strat.get("key"):
-        rfe_source = preview.get("markdown", "") or intent_markdown
-        capture_strat_snapshot(item, "initial_strategy", source_rfe_markdown=rfe_source, recovered=True)
+        # The clone captures the real initial strategy. Recover only when none
+        # was recorded; otherwise this RFE-only copy would become the newest
+        # initial-strategy entry and hide the real one.
+        if not any(entry.get("lifecycle") == "strat" and entry.get("stage") == "initial-strategy"
+                   for entry in _snapshot_manifest(item)["snapshots"]):
+            rfe_source = preview.get("markdown", "") or intent_markdown
+            capture_strat_snapshot(item, "initial_strategy", source_rfe_markdown=rfe_source, recovered=True)
         if strat.get("sme_input"):
             capture_strat_snapshot(item, "sme_input", sme_input=strat["sme_input"], recovered=True)
         refine = strat.get("refine") or {}
