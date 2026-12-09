@@ -48,6 +48,7 @@ Prototype a single workspace where a human reviews an existing STRAT or starts a
 - [Snapshot history lost; initial strategy unavailable](docs/bugs/fixed/snapshot-manifest-history-lost.md)
 - [Quality gate summary unformatted](docs/bugs/fixed/quality-gate-summary-unformatted.md)
 - [SME-round STRAT review crashes on completion](docs/bugs/fixed/sme-review-completion-nameerror.md)
+- [Epic creation fails in the shared CI workspace](docs/bugs/fixed/epic-stage-shared-ci-workspace.md)
 
 ## Decisions
 

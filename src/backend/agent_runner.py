@@ -155,7 +155,7 @@ def _bwrap_parent_dirs(paths: list[Path]) -> list[str]:
     return [str(path) for path in sorted(parents, key=lambda value: (len(value.parts), str(value)))]
 
 
-def _bwrap_prefix(run_dir: Path, command: list[str]) -> list[str]:
+def _bwrap_prefix(run_dir: Path, command: list[str], work_dir: Path | None = None) -> list[str]:
     """Build the fail-closed bwrap sandbox for an agent/helper process.
 
     The process retains network access for Claude/Jira/Vertex, can write only
@@ -169,6 +169,11 @@ def _bwrap_prefix(run_dir: Path, command: list[str]) -> list[str]:
         raise RuntimeError("bwrap is required to launch Claude and helper subprocesses")
 
     run_dir = run_dir.resolve()
+    # The process starts in work_dir, a directory inside the writable
+    # workspace (for example the epic stage's own directory).
+    work_dir = (work_dir or run_dir).resolve()
+    if not work_dir.is_relative_to(run_dir):
+        raise RuntimeError(f"{work_dir} is outside the sandbox workspace {run_dir}")
     claude_path = Path(_claude_binary())
     python_path = Path(sys.executable)
     read_only_paths = [
@@ -201,11 +206,11 @@ def _bwrap_prefix(run_dir: Path, command: list[str]) -> list[str]:
         if candidate.is_absolute() and candidate.exists():
             read_only_paths.append(candidate if candidate.is_dir() else candidate.parent)
 
-    context_link = run_dir / ".context" / "architecture-context"
-    if context_link.is_symlink():
-        context_target = context_link.resolve()
-        if not context_target.is_relative_to(run_dir):
-            read_only_paths.append(context_target)
+    for context_link in {run_dir / ".context" / "architecture-context", work_dir / ".context" / "architecture-context"}:
+        if context_link.is_symlink():
+            context_target = context_link.resolve()
+            if not context_target.is_relative_to(run_dir):
+                read_only_paths.append(context_target)
 
     unique_paths: list[Path] = []
     seen: set[Path] = set()
@@ -237,12 +242,12 @@ def _bwrap_prefix(run_dir: Path, command: list[str]) -> list[str]:
         str(run_dir),
         str(run_dir),
         "--chdir",
-        str(run_dir),
+        str(work_dir),
         "--dir",
         "/tmp/claude-home/.config",
         "--setenv",
         "PWD",
-        str(run_dir),
+        str(work_dir),
         "--dir",
         "/tmp/claude-home",
         "--setenv",
@@ -288,7 +293,7 @@ def _dependency_site_packages(package_name: str) -> Path | None:
     return None
 
 
-def _prepare_claude_run(feature_id: str, skill_name: str, mode: str = "local") -> _ClaudeRun:
+def _prepare_claude_run(feature_id: str, skill_name: str, mode: str = "local", work_dir: Path | None = None) -> _ClaudeRun:
     """Prepare per-run Claude, OTel API-body, and strace output paths.
 
     Claude's stream-json output is already newline-delimited JSON. Keep the
@@ -311,7 +316,7 @@ def _prepare_claude_run(feature_id: str, skill_name: str, mode: str = "local") -
     if not strace_binary:
         raw_log.close()
         raise RuntimeError("strace is required to launch Claude subprocesses")
-    bwrap_prefix = _bwrap_prefix(run_dir, [])
+    bwrap_prefix = _bwrap_prefix(run_dir, [], work_dir)
     return _ClaudeRun(
         raw_log=raw_log,
         api_dump_dir=api_dump_dir,
@@ -1017,10 +1022,11 @@ async def _run_logged_cli_command(
 ) -> str:
     """Run Claude or a plugin helper with the portal's logging/sandbox path.
 
-    When ``result_holder`` is given, the final Claude ``result`` text is
-    stored under its ``"result"`` key.
+    The sandbox starts in ``run_dir``, which may be a directory inside the
+    feature's mode workspace. When ``result_holder`` is given, the final
+    Claude ``result`` text is stored under its ``"result"`` key.
     """
-    claude_run = _prepare_claude_run(feature_id, skill_name, mode)
+    claude_run = _prepare_claude_run(feature_id, skill_name, mode, work_dir=run_dir)
     raw_log = claude_run.raw_log
     try:
         process = await asyncio.create_subprocess_exec(
@@ -1080,7 +1086,17 @@ def _ensure_epic_workspace(feature_id: str) -> Path:
     feature workspace; this also makes component discovery and pipeline state
     belong to this feature rather than to a shared checkout.
     """
-    run_dir = _ensure_strat_workspace(feature_id, "ci")
+    # The feature's CI workspace links scripts/ (and .claude/) to rfe-creator
+    # for the RFE quality gate, so epic-creator gets its own directory below it
+    # instead of copying its scripts through that read-only link.
+    _ensure_strat_workspace(feature_id, "ci")
+    run_dir = CI_WORKSPACE_ROOT / feature_id / "epic"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    local_context = LOCAL_WORKSPACE_ROOT / feature_id / ".context" / "architecture-context"
+    context_link = run_dir / ".context" / "architecture-context"
+    if local_context.exists() and not context_link.exists() and not context_link.is_symlink():
+        context_link.parent.mkdir(parents=True, exist_ok=True)
+        context_link.symlink_to(local_context, target_is_directory=True)
     scripts_dir = run_dir / "scripts"
     source_dir = EPIC_CREATOR_PLUGIN / "scripts"
     shutil.copytree(source_dir, scripts_dir, dirs_exist_ok=True)
