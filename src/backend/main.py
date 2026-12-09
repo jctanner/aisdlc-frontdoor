@@ -306,7 +306,10 @@ def _refresh_epic_state(item: dict) -> None:
     strat_key = strat.get("key")
     if not strat_key:
         return
-    epics = item.setdefault("epics", {"status": "not_started"})
+    # Features created before their STRAT store ``epics: None``; setdefault
+    # would return that None once the STRAT key appears.
+    epics = item.get("epics") or {"status": "not_started"}
+    item["epics"] = epics
     # Migrate output written by older Epic runs, which stored the combined
     # stream under ``submission``.  This keeps interrupted/completed runs
     # inspectable after the live-stream storage fix.
