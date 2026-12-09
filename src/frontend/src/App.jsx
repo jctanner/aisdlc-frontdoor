@@ -368,7 +368,7 @@ function AssessmentResults({ assessment, strat, mode }) {
     if (!epics) return null;
     if (epics.status === "running") return <div className="assessment-results assessment-pending"><div className="assessment-heading"><div><strong>Epic CI output</strong><span>Decomposition, review, and Jira submission are running.</span></div><Label color="blue">Running</Label></div></div>;
     if (epics.status === "error") return <div className="assessment-results assessment-fail"><div className="assessment-heading"><div><strong>Epic CI unavailable</strong><span>{epics.summary}</span></div><Label color="red">Failed</Label></div></div>;
-    return <div className="assessment-results assessment-pass"><div className="assessment-heading"><div><strong>Epics created</strong><span>{(epics.jira_epics || []).length} child Jira Epics are visible under {strat?.key}.</span></div><Label color="green">Submitted</Label></div>{(epics.jira_epics || []).map((epic) => <div className="epic-jira-row" key={epic.key}><strong>{epic.key}</strong><span>{epic.summary}</span><small>{epic.status}</small></div>)}</div>;
+    return <div className="assessment-results assessment-pass"><div className="assessment-heading"><div><strong>Epics created</strong><span>{(epics.jira_epics || []).length} child Jira Epics are visible under {strat?.key}.</span></div><Label color="green">Submitted</Label></div></div>;
   }
   if (mode === "strat") return <StrategyReviewResults review={strat?.jira_review || strat?.review} verdict={strat?.jira_review ? null : strat?.verdict} />;
   if (!assessment) return null;
@@ -504,7 +504,7 @@ function EpicResults({ feature, onAction, busy }) {
   return <>
     <Card className="epic-results-card"><CardTitle><span>Epic decomposition</span><Label color={running ? "blue" : failed ? "red" : epics.status === "submitted" ? "green" : "orange"}>{running ? "Running" : failed ? "Retry required" : epics.status === "submitted" ? "Submitted" : "Ready"}</Label></CardTitle><CardBody>
       <p className="helper">CI runs <code>/epic-creator:epic-decompose</code>, including its review/revise loop, then runs <code>epic-creator/scripts/submit.py</code> to create child Epics in Jira.</p>
-      {epics.summary && !running && <p className="helper strategy-review-summary">{epics.summary}</p>}
+      {epics.summary && !running && <details className="gate-submission" open={failed}><summary>{failed ? "Epic CI output" : "Jira submission output"}</summary><pre>{epics.summary.trim()}</pre></details>}
       {epics.decomposition_markdown && <details open><summary>Decomposition proposal</summary><div className="epic-markdown"><MarkdownContent markdown={epics.decomposition_markdown} /></div></details>}
       {epics.review_markdown && <details><summary>Decomposition review</summary><div className="epic-markdown"><MarkdownContent markdown={epics.review_markdown} /></div></details>}
       {(epics.jira_epics || []).length > 0 && <div className="epic-list">{epics.jira_epics.map((epic) => <div className="epic-jira-row" key={epic.key}><strong>{epic.key}</strong><span>{epic.summary}</span><small>{epic.status}</small></div>)}</div>}
@@ -800,7 +800,6 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
           <div className="workspace-content-grid">
             <main><InputPanel feature={feature} mode={mode} lifecycleStep={currentLifecycleStep} stratView={stratView} artifactSnapshot={artifactSnapshot} onAction={runAction} onAssess={runAssessment} busy={busy} targetVersions={targetVersions} />{mode === "rfe" && currentLifecycleStep?.label === "Create and submit RFE (human/local)" && <RfePreview preview={feature.rfe.preview} />}</main>
             <aside id={`workspace-inspector-${feature.id}`} className={`workspace-inspector ${inspectorOpen ? "is-open" : ""}`}><LiveAssessmentLog assessment={feature.rfe.assessment} preparation={feature.rfe.preview} qualityGate={feature.rfe.quality_gate} strat={feature.strat} epics={feature.epics} mode={mode} /><AssessmentResults assessment={feature.rfe.assessment} strat={{ ...feature.strat, epics: feature.epics }} mode={mode} /></aside>
-            <button className={`inspector-toggle ${inspectorOpen ? "is-open" : ""}`} type="button" aria-controls={`workspace-inspector-${feature.id}`} aria-expanded={inspectorOpen} onClick={() => setInspectorOpen((open) => !open)}><span aria-hidden="true">{inspectorOpen ? "→" : "←"}</span><span>{inspectorOpen ? "Hide" : "Claude output"}</span></button>
           </div>
         </section>
       </div>
