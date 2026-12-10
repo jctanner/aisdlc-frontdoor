@@ -1,4 +1,7 @@
 :root { --pf-global--Color--dark-100: #17212b; }
+/* The page background goes on html so it covers the whole canvas; body is
+   only one viewport tall, and content taller than it showed white below. */
+html { background: #f4f6f8; }
 body { margin: 0; background: #f4f6f8; color: #17212b; }
 .app-header { background: #22384b !important; color: white; }
 .header-inner { display: flex; align-items: center; justify-content: space-between; width: calc(100% - 32px); max-width: none; margin: auto; padding: 14px 0; box-sizing: border-box; }

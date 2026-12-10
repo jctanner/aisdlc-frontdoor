@@ -1733,7 +1733,7 @@ def load_persisted_features() -> None:
         if submission.get("status") == "running":
             item["rfe"]["preview"]["submission"] = None
             item["state"] = "RFE ready for submission"
-            item["next_action"] = "Create RFE"
+            item["next_action"] = "Create & submit RFE"
         quality_gate = item.get("rfe", {}).get("quality_gate") or {}
         if quality_gate.get("status") == "running":
             quality_gate.update({
@@ -2660,7 +2660,7 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
             item["next_action"] = "Run RFE quality gate (CI)"
         elif preparation_running or review_running or submission_running:
             item["state"] = "RFE process cancelled"
-            item["next_action"] = "Create RFE" if preparation_running or submission_running else "Review RFE"
+            item["next_action"] = "Create RFE" if preparation_running else "Create & submit RFE" if submission_running else "Review RFE"
         elif strat_creation_running:
             item["state"] = "STRAT creation cancelled"
             item["next_action"] = "Clone RFE into STRAT"
@@ -2943,8 +2943,8 @@ async def _run_prepare_job(feature_id: str, job_id: str, markdown: str, local_rf
     preview.update(result)
     preview["status"] = "ready"
     preview["job_id"] = job_id
-    item["state"] = "RFE ready for confirmation"
-    item["next_action"] = "Create RFE"
+    item["state"] = "RFE ready for review"
+    item["next_action"] = "Review RFE"
     item["workflow"] = workflow(item["rfe"]["state"], None, item["rfe"].get("target_version"), item["rfe"].get("labels", []), "ready", product_documentation_required=item["rfe"].get("product_documentation_required"))
     item["activity"].insert(0, activity("Final RFE prepared for James Tanner to review"))
     persist_feature(item)
@@ -2994,8 +2994,8 @@ async def _run_review_job(feature_id: str, job_id: str, local_rfe_id: str) -> No
         item["rfe"].get("product_documentation_required"),
     )
     if result.get("pass"):
-        item["state"] = "RFE ready for confirmation"
-        item["next_action"] = "Create RFE"
+        item["state"] = "RFE ready for submission"
+        item["next_action"] = "Create & submit RFE"
         message = "Final RFE review passed; the Markdown artifact is ready to create in Jira"
         kind = "done"
     else:
@@ -3029,7 +3029,7 @@ async def _run_submit_job(feature_id: str, job_id: str, local_rfe_id: str) -> No
         submission = item["rfe"].setdefault("preview", {}).setdefault("submission", {})
         submission.update({"status": "error", "summary": str(exc), "job_id": job_id})
         item["state"] = "RFE submission failed"
-        item["next_action"] = "Create RFE"
+        item["next_action"] = "Create & submit RFE"
         item["activity"].insert(0, activity(f"RFE submission failed: {exc}", "waiting"))
         persist_feature(item)
         return
