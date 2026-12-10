@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import TestEditorPage from "./editor/TestEditorPage";
+import SmeEditor from "./editor/SmeEditor";
 import {
   Alert,
   Button,
@@ -27,6 +28,8 @@ import {
   TextArea,
   TextInput,
   Title,
+  ToggleGroup,
+  ToggleGroupItem,
   Toolbar,
   ToolbarContent,
   ToolbarItem,
@@ -59,7 +62,7 @@ function parseRoute(locationPath) {
   if (pathname === "/" || pathname === "/features") return { kind: "portfolio" };
   if (pathname === "/features/new") return { kind: "create", draft: url.searchParams.get("draft") };
   const featureMatch = pathname.match(/^\/features\/([^/]+)$/);
-  if (featureMatch) return { kind: "feature", id: decodeURIComponent(featureMatch[1]), mode, stage };
+  if (featureMatch) return { kind: "feature", id: decodeURIComponent(featureMatch[1]), mode, stage, view: url.searchParams.get("view") };
   const stratMatch = pathname.match(/^\/strats\/([^/]+)$/);
   if (stratMatch) return { kind: "strat", ticket: decodeURIComponent(stratMatch[1]), mode: "strat" };
   return { kind: "portfolio" };
@@ -520,10 +523,9 @@ function StrategySnapshotView({ title, snapshot, emptyMessage }) {
   return <><Card className="strategy-card"><CardTitle>{title} <Label color={metadata.recovered ? "grey" : "blue"}>{metadata.recovered ? "Recovered" : "Snapshot"}</Label></CardTitle><CardBody><div className="strategy-markdown"><MarkdownContent markdown={typeof snapshot.content === "string" ? snapshot.content : JSON.stringify(snapshot.content, null, 2)} /></div><small className="assessment-source">Captured {snapshot.captured_at} · {snapshot.id}</small></CardBody></Card>{review && (snapshot.stage === "signoff" ? <Card><CardTitle>Sign-off evidence</CardTitle><CardBody><p className="helper">{review.summary || "Strategy signed off."}</p><Label color="green">{review.status || "Signed off"}</Label></CardBody></Card> : <Card><CardTitle>Review evidence</CardTitle><CardBody><StrategyReviewResults review={review} /></CardBody></Card>)}</>;
 }
 
-function InputPanel({ feature, mode, lifecycleStep, stratView, artifactSnapshot, onAction, onAssess, busy, targetVersions }) {
+function InputPanel({ feature, mode, lifecycleStep, stratView, artifactSnapshot, onAction, onAssess, busy, targetVersions, smeInput, setSmeInput }) {
   const [title, setTitle] = useState(feature.title);
   const [rfeInput, setRfeInput] = useState({ ...feature.rfe.input });
-  const [smeInput, setSmeInput] = useState(feature.strat?.sme_input || "");
   const [targetVersion, setTargetVersion] = useState(feature.rfe.target_version || "");
   const [targetVersionOpen, setTargetVersionOpen] = useState(false);
   const [productDocumentationRequired, setProductDocumentationRequired] = useState(feature.rfe.product_documentation_required || "");
@@ -531,7 +533,7 @@ function InputPanel({ feature, mode, lifecycleStep, stratView, artifactSnapshot,
   const assessmentRunning = feature.rfe.assessment?.status === "running";
   const preview = feature.rfe.preview;
   const preparationRunning = preview?.status === "running";
-  useEffect(() => { setTitle(feature.title); setRfeInput({ ...feature.rfe.input }); setSmeInput(feature.strat?.sme_input || ""); setTargetVersion(feature.rfe.target_version || ""); setProductDocumentationRequired(feature.rfe.product_documentation_required || ""); }, [feature]);
+  useEffect(() => { setTitle(feature.title); setRfeInput({ ...feature.rfe.input }); setTargetVersion(feature.rfe.target_version || ""); setProductDocumentationRequired(feature.rfe.product_documentation_required || ""); }, [feature]);
   if (mode === "epic") return <EpicResults feature={feature} onAction={onAction} busy={busy} />;
   if (mode === "strat") {
     const strat = feature.strat || {};
@@ -617,9 +619,16 @@ function stratViewForWorkflowLabel(label) {
   return "initial";
 }
 
-function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialStage, onModeChange, targetVersions }) {
+function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialStage, initialView, onModeChange, targetVersions }) {
   const [mode, setMode] = useState(initialMode || feature.mode);
   const [stratView, setStratView] = useState("initial");
+  // The SME input has two views: the default form and the full-page editor.
+  const [smeView, setSmeView] = useState(initialView === "editor" ? "editor" : "form");
+  const savedSmeInput = feature.strat?.sme_input || extractSmeInput(feature.strat?.strategy_markdown);
+  // Shared by both views; kept across polling refreshes, reset when the saved input changes.
+  const [smeDraft, setSmeDraft] = useState(savedSmeInput);
+  useEffect(() => setSmeDraft(savedSmeInput), [feature.id, savedSmeInput]);
+  useEffect(() => setSmeView(initialView === "editor" ? "editor" : "form"), [feature.id, initialView]);
   const [snapshotEntries, setSnapshotEntries] = useState([]);
   const [artifactSnapshot, setArtifactSnapshot] = useState(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -721,6 +730,7 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
     }
     setError("");
     setMode(key);
+    setSmeView("form");
     if (key === "strat") setStratView("initial");
     const defaultLabel = key === "strat" ? "Create initial STRAT (CI)" : key === "epic" ? "Create epics (CI)" : "Create and submit RFE (human/local)";
     const index = workflowSteps.findIndex((step) => step.label === defaultLabel);
@@ -735,6 +745,7 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
     setSelectedLifecycleIndex(index);
     setError("");
     setMode(nextMode);
+    setSmeView("form");
     if (nextMode === "strat") setStratView(stratViewForWorkflowLabel(step.label));
     onModeChange?.(nextMode, index);
   };
@@ -745,6 +756,19 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
     const index = workflowSteps.findIndex((step) => step.label === tab.workflowLabel);
     if (index >= 0) selectLifecycleStep(index);
     setStratView(key);
+  };
+  const switchSmeView = (view) => {
+    setSmeView(view);
+    onModeChange?.(mode, currentLifecycleIndex, view === "editor" ? "editor" : null);
+  };
+  const smeEditorActive = mode === "strat" && stratView === "sme" && smeView === "editor";
+  const stratPhaseRunning = ["creation", "refine", "review", "jira_review", "push", "signoff"].some((phase) => feature.strat?.[phase]?.status === "running");
+  const smeCanSave = !busy && !stratPhaseRunning && feature.rfe.assessment?.status !== "running";
+  const smeCanRefine = !busy && !stratPhaseRunning && Boolean(feature.strat?.sme_input) && ["STRAT input saved", "Needs refinement", "STRAT refinement cancelled"].includes(feature.state);
+  const refineFromEditor = async () => {
+    await runAction("refine_strat");
+    // The refinement log and results live in the form view's inspector.
+    switchSmeView("form");
   };
   useEffect(() => {
     if (assessmentStatus !== "running") return undefined;
@@ -788,19 +812,19 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
         <div><Title headingLevel="h1">{feature.title}</Title><p className="workspace-summary" title={feature.description}>{compactDescription(feature.description, 260)}</p></div>
         <div className="workspace-heading-actions"><div><Label color={stateVariant(feature.state)}>{feature.state}</Label><p className="ticket-line">{feature.rfe.key} {feature.strat?.key && ` · ${feature.strat.key}`}</p></div>{processRunning && <Button variant="warning" onClick={() => runAction("cancel_process")} isDisabled={busy}>{actionLabels.cancel_process}</Button>}{canDelete && <Button variant="danger" onClick={handleDelete} isDisabled={busy}>Delete feature</Button>}</div>
       </div>
-      <div className="workspace-grid feature-workspace-grid">
-        <aside>
+      <div className={`workspace-grid feature-workspace-grid${smeEditorActive ? " is-full-editor" : ""}`}>
+        {!smeEditorActive && <aside>
           <Card><CardTitle>Lifecycle</CardTitle><CardBody><Workflow steps={workflowSteps} selectedIndex={currentLifecycleIndex} onSelect={selectLifecycleStep} /></CardBody></Card>
           <Card className="next-action-card"><CardTitle>Next action</CardTitle><CardBody><div className="next-action-content"><strong>{feature.next_action}</strong>{displayedAction && displayedAction !== "jira_review" && <Button className="next-action" variant="primary" onClick={handleDisplayedAction} isDisabled={busy}>{retryAction ? retryLabel : actionLabels[currentAction]}</Button>}</div></CardBody></Card>
-        </aside>
+        </aside>}
         <section className="workspace-content">
           <Tabs activeKey={mode} onSelect={(_, key) => selectMode(key)}><Tab eventKey="rfe" title="RFE · product intent" /><Tab eventKey="strat" title="STRAT · refinement" isDisabled={!canStrat} /><Tab eventKey="epic" title="EPICs · decomposition" isDisabled={!canStrat} /></Tabs>
-          {mode === "strat" ? <Tabs className="lifecycle-subtabs" activeKey={stratView} onSelect={(_, key) => selectStratView(key)} aria-label="STRAT artifact history">{stratArtifactTabs.map((tab) => <Tab eventKey={tab.key} key={tab.key} title={tab.label} />)}</Tabs> : <Tabs className="lifecycle-subtabs" activeKey={currentLifecycleIndex} onSelect={(_, index) => selectLifecycleStep(Number(index))} aria-label={`${mode.toUpperCase()} lifecycle steps`}>{lifecycleTabs.map(({ step, index }) => <Tab eventKey={index} key={step.label} title={lifecycleTabLabels[step.label] || step.label} />)}</Tabs>}
+          {mode === "strat" ? <div className="lifecycle-subtabs-row"><Tabs className="lifecycle-subtabs" activeKey={stratView} onSelect={(_, key) => selectStratView(key)} aria-label="STRAT artifact history">{stratArtifactTabs.map((tab) => <Tab eventKey={tab.key} key={tab.key} title={tab.label} />)}</Tabs>{stratView === "sme" && <div className="sme-view-switch"><ToggleGroup isCompact aria-label="SME input view"><ToggleGroupItem text="Form" buttonId="sme-view-form" isSelected={smeView === "form"} onChange={() => switchSmeView("form")} /><ToggleGroupItem text="Full editor" buttonId="sme-view-editor" isSelected={smeView === "editor"} onChange={() => switchSmeView("editor")} /></ToggleGroup></div>}</div> : <Tabs className="lifecycle-subtabs" activeKey={currentLifecycleIndex} onSelect={(_, index) => selectLifecycleStep(Number(index))} aria-label={`${mode.toUpperCase()} lifecycle steps`}>{lifecycleTabs.map(({ step, index }) => <Tab eventKey={index} key={step.label} title={lifecycleTabLabels[step.label] || step.label} />)}</Tabs>}
           {error && <Alert variant="danger" title={error} isInline className="workspace-alert" />}
-          <div className="workspace-content-grid">
-            <main><InputPanel feature={feature} mode={mode} lifecycleStep={currentLifecycleStep} stratView={stratView} artifactSnapshot={artifactSnapshot} onAction={runAction} onAssess={runAssessment} busy={busy} targetVersions={targetVersions} />{mode === "rfe" && currentLifecycleStep?.label === "Create and submit RFE (human/local)" && <RfePreview preview={feature.rfe.preview} />}</main>
+          {smeEditorActive ? <SmeEditor strategyKey={feature.strat?.key} strategyMarkdown={feature.strat?.strategy_markdown} draft={smeDraft} onDraftChange={setSmeDraft} savedInput={savedSmeInput} onSave={() => runAction("save_sme_input", { sme_input: smeDraft })} onRefine={refineFromEditor} canSave={smeCanSave} canRefine={smeCanRefine} saving={busy} refining={feature.strat?.refine?.status === "running"} refineLabel="Refine strategy (human/local)" /> : <div className="workspace-content-grid">
+            <main><InputPanel feature={feature} mode={mode} lifecycleStep={currentLifecycleStep} stratView={stratView} artifactSnapshot={artifactSnapshot} onAction={runAction} onAssess={runAssessment} busy={busy} targetVersions={targetVersions} smeInput={smeDraft} setSmeInput={setSmeDraft} />{mode === "rfe" && currentLifecycleStep?.label === "Create and submit RFE (human/local)" && <RfePreview preview={feature.rfe.preview} />}</main>
             <aside id={`workspace-inspector-${feature.id}`} className={`workspace-inspector ${inspectorOpen ? "is-open" : ""}`}><LiveAssessmentLog assessment={feature.rfe.assessment} preparation={feature.rfe.preview} qualityGate={feature.rfe.quality_gate} strat={feature.strat} epics={feature.epics} mode={mode} /><AssessmentResults assessment={feature.rfe.assessment} strat={{ ...feature.strat, epics: feature.epics }} mode={mode} /></aside>
-          </div>
+          </div>}
         </section>
       </div>
     </PageSection>
@@ -850,11 +874,12 @@ export default function App() {
   const startCreate = () => { setSelected(null); setError(""); navigate("/features/new"); };
   const goHome = () => { setSelected(null); setCreating(false); setError(""); navigate("/features"); };
   const workspaceRoute = route.kind === "feature" || route.kind === "strat";
-  const modePath = (mode, stage = null) => {
+  const modePath = (mode, stage = null, view = null) => {
     const normalizedMode = ["rfe", "strat", "epic"].includes(mode) ? mode : "rfe";
     const params = new URLSearchParams({ mode: normalizedMode });
     if (stage != null) params.set("stage", String(stage));
+    if (view) params.set("view", view);
     return `/features/${encodeURIComponent(selected.id)}?${params.toString()}`;
   };
-  return <><Header onHome={goHome} onCreate={startCreate} onReview={() => setStratOpen(true)} />{error && !selected && !creating && <Alert variant="danger" title={error} isInline className="global-alert" />}<main>{route.kind === "test-editor" ? <TestEditorPage onBack={goHome} /> : workspaceRoute ? selected ? <Workspace feature={selected} initialMode={route.mode} initialStage={route.stage} onBack={goHome} onDelete={deleteFeature} onRefresh={refreshFeature} onModeChange={(mode, stage) => navigate(modePath(mode, stage))} targetVersions={targetVersions} /> : <div className="route-loading"><Spinner size="xl" aria-label="Loading feature" /></div> : route.kind === "create" ? <CreateFeatureWorkspace initialDraft={createDraft} onBack={goHome} onDraftSaved={handleDraftSaved} onAssess={assessDraft} /> : <Portfolio features={features} search={search} setSearch={setSearch} onSelect={openFeature} onCreate={startCreate} onReview={() => setStratOpen(true)} loading={loading} />}</main><StratLookupModal isOpen={stratOpen} onClose={() => setStratOpen(false)} onOpen={openStrat} /></>;
+  return <><Header onHome={goHome} onCreate={startCreate} onReview={() => setStratOpen(true)} />{error && !selected && !creating && <Alert variant="danger" title={error} isInline className="global-alert" />}<main>{route.kind === "test-editor" ? <TestEditorPage onBack={goHome} /> : workspaceRoute ? selected ? <Workspace feature={selected} initialMode={route.mode} initialStage={route.stage} initialView={route.view} onBack={goHome} onDelete={deleteFeature} onRefresh={refreshFeature} onModeChange={(mode, stage, view) => navigate(modePath(mode, stage, view))} targetVersions={targetVersions} /> : <div className="route-loading"><Spinner size="xl" aria-label="Loading feature" /></div> : route.kind === "create" ? <CreateFeatureWorkspace initialDraft={createDraft} onBack={goHome} onDraftSaved={handleDraftSaved} onAssess={assessDraft} /> : <Portfolio features={features} search={search} setSearch={setSearch} onSelect={openFeature} onCreate={startCreate} onReview={() => setStratOpen(true)} loading={loading} />}</main><StratLookupModal isOpen={stratOpen} onClose={() => setStratOpen(false)} onOpen={openStrat} /></>;
 }

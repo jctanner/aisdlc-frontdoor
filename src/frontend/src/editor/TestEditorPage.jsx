@@ -1,37 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
-import { Annotation, EditorState, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
-import { tags } from "@lezer/highlight";
+import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
+import { extractHeadings } from "./markdownOutline";
 import { Button, Card, CardBody, CardTitle, Label, PageSection } from "@patternfly/react-core";
 import { splitFrontmatter, joinFrontmatter } from "./feasibility/markdownEnvelope";
 import fixture from "./feasibility/fixture.md?raw";
 
 const storageKey = "ai-sdlc.test-editor.document.v1";
 const commentsStorageKey = "ai-sdlc.test-editor.comments.v1";
-const externalSync = Annotation.define();
-const commentHighlightEffect = StateEffect.define();
-const commentHighlightField = StateField.define({
-  create: () => Decoration.none,
-  update: (decorations, transaction) => {
-    for (const effect of transaction.effects) if (effect.is(commentHighlightEffect)) return effect.value;
-    return decorations.map(transaction.changes);
-  },
-  provide: (field) => EditorView.decorations.from(field),
-});
-const markdownHeadingHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: "#7dd3fc", fontWeight: "700" },
-  { tag: tags.heading1, color: "#67e8f9", fontWeight: "800" },
-  { tag: tags.heading2, color: "#7dd3fc", fontWeight: "700" },
-  { tag: tags.heading3, color: "#93c5fd", fontWeight: "700" },
-  { tag: tags.heading4, color: "#a5b4fc", fontWeight: "700" },
-  { tag: tags.heading5, color: "#c4b5fd", fontWeight: "700" },
-  { tag: tags.heading6, color: "#ddd6fe", fontWeight: "700" },
-  { tag: tags.strong, color: "#f8fafc", fontWeight: "800" },
-  { tag: tags.emphasis, color: "#fde68a", fontStyle: "italic" },
-]);
 
 function loadDocument() {
   try {
@@ -53,26 +28,6 @@ function loadComments() {
   }
 }
 
-function extractHeadings(source) {
-  const counts = new Map();
-  const numbering = [];
-  let rootLevel = null;
-  return String(source).split(/\r?\n/).flatMap((text, line) => {
-    const match = text.match(/^(#{1,6})\s+(.+?)\s*$/);
-    if (!match) return [];
-    const level = match[1].length;
-    if (rootLevel === null) rootLevel = level;
-    numbering[level] = (numbering[level] || 0) + 1;
-    numbering.fill(0, level + 1);
-    const label = match[2].replace(/[`*_~]/g, "").trim();
-    const base = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `heading-${line + 1}`;
-    const count = counts.get(base) || 0;
-    counts.set(base, count + 1);
-    const number = numbering.slice(rootLevel, level + 1).filter(Boolean).join(".");
-    return [{ label, level, line, number, id: count ? `${base}-${count + 1}` : base }];
-  });
-}
-
 function editableSmeRange(state) {
   for (let lineNumber = 1; lineNumber <= state.doc.lines; lineNumber += 1) {
     const line = state.doc.line(lineNumber);
@@ -84,7 +39,6 @@ function editableSmeRange(state) {
 }
 
 function changeIsInsideSmeRange(transaction) {
-  if (transaction.annotation(externalSync)) return true;
   const range = editableSmeRange(transaction.startState);
   if (!range) return false;
   let allowed = true;
@@ -99,64 +53,6 @@ function splitSmeSource(source) {
   if (!match) return { immutable: String(source), sme: "", smeStartLine: 1 };
   const start = match.index;
   return { immutable: source.slice(0, start), sme: source.slice(start), smeStartLine: source.slice(0, start).split(/\r?\n/).length };
-}
-
-function MarkdownCodeEditor({ value, onChange, externalViewRef, comments, lineOffset = 0, onSelectionChange, readOnly = false }) {
-  const hostRef = useRef(null);
-  const viewRef = useRef(null);
-  const onChangeRef = useRef(onChange);
-  const onSelectionChangeRef = useRef(onSelectionChange);
-  onChangeRef.current = onChange;
-  onSelectionChangeRef.current = onSelectionChange;
-
-  useEffect(() => {
-    if (!hostRef.current) return undefined;
-    const state = EditorState.create({
-      doc: value,
-      extensions: [
-        lineNumbers(), history(), drawSelection(), highlightActiveLine(), syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(markdownHeadingHighlightStyle), markdown(),
-        commentHighlightField,
-        ...(readOnly ? [EditorView.editable.of(false)] : []),
-        EditorState.transactionFilter.of((transaction) => transaction.docChanged && !changeIsInsideSmeRange(transaction) ? [] : transaction),
-        keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]), EditorView.lineWrapping,
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) onChangeRef.current(update.state.doc.toString());
-          if (update.selectionSet) {
-            const selection = update.state.selection.main;
-            if (selection.empty) onSelectionChangeRef.current(null);
-            else {
-              const from = Math.min(selection.from, selection.to);
-              const to = Math.max(selection.from, selection.to);
-              onSelectionChangeRef.current({ from, to, startLine: update.state.doc.lineAt(from).number + lineOffset, endLine: update.state.doc.lineAt(to).number + lineOffset, text: update.state.doc.sliceString(from, to) });
-            }
-          }
-        }),
-        EditorView.theme({ "&": { fontSize: "13px" }, ".cm-scroller": { overflow: "visible", fontFamily: '"Red Hat Mono", monospace' } }),
-      ],
-    });
-    const view = new EditorView({ state, parent: hostRef.current });
-    viewRef.current = view;
-    if (externalViewRef) externalViewRef.current = view;
-    return () => { view.destroy(); viewRef.current = null; if (externalViewRef) externalViewRef.current = null; };
-  }, []);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (view && view.state.doc.toString() !== value) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value }, annotations: externalSync.of(true) });
-  }, [value]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    const ranges = comments.flatMap((comment) => {
-      const start = Math.max(1, Math.min(comment.startLine - lineOffset, view.state.doc.lines));
-      const end = Math.max(start, Math.min(comment.endLine - lineOffset, view.state.doc.lines));
-      return [Decoration.mark({ class: "cm-comment-highlight" }).range(view.state.doc.line(start).from, view.state.doc.line(end).to)];
-    });
-    view.dispatch({ effects: commentHighlightEffect.of(Decoration.set(ranges, true)) });
-  }, [comments, lineOffset]);
-
-  return <div className="markdown-code-editor" ref={hostRef} aria-label="Markdown source editor" />;
 }
 
 export default function TestEditorPage({ onBack }) {
@@ -279,13 +175,13 @@ export default function TestEditorPage({ onBack }) {
     <div className={`test-editor-workspace${splitLayout ? " is-split" : ""}${commentsOpen ? "" : " comments-closed"}`}>
       {!splitLayout && <>{toc}<main>
         <Card className="test-editor-card"><CardTitle><span>Markdown source</span><span className="test-editor-badges"><Label color="orange">Browser-local</Label><Label color="blue">SME input only</Label><Label color="grey">Syntax highlighted</Label></span></CardTitle><CardBody>
-          <div className="test-editor-surface"><MarkdownCodeEditor value={markdown} onChange={(next) => { setMarkdown(next); setStatus("Unsaved changes"); }} externalViewRef={editorViewRef} comments={comments} onSelectionChange={setSelection} /></div>
+          <div className="test-editor-surface"><MarkdownCodeEditor value={markdown} onChange={(next) => { setMarkdown(next); setStatus("Unsaved changes"); }} externalViewRef={editorViewRef} comments={comments} onSelectionChange={setSelection} changeFilter={changeIsInsideSmeRange} /></div>
         </CardBody></Card>
       </main></>}
       {splitLayout && <><div className="test-editor-split-reference">{toc}<main className="test-editor-split-pane">
-        <Card className="test-editor-card"><CardTitle><span>Immutable Markdown</span><Label color="grey">Read-only</Label></CardTitle><CardBody><div className="test-editor-surface"><MarkdownCodeEditor value={splitSource.immutable} onChange={() => {}} externalViewRef={immutableViewRef} comments={immutableComments} readOnly /></div></CardBody></Card>
+        <Card className="test-editor-card"><CardTitle><span>Immutable Markdown</span><Label color="grey">Read-only</Label></CardTitle><CardBody><div className="test-editor-surface"><MarkdownCodeEditor value={splitSource.immutable} onChange={() => {}} externalViewRef={immutableViewRef} comments={immutableComments} readOnly changeFilter={changeIsInsideSmeRange} /></div></CardBody></Card>
       </main></div><main className="test-editor-split-pane">
-        <Card className="test-editor-card"><CardTitle><span>SME input</span><Label color="blue">Editable</Label></CardTitle><CardBody><div className="test-editor-surface"><MarkdownCodeEditor value={splitSource.sme} onChange={(next) => { setMarkdown(splitSource.immutable + next); setStatus("Unsaved changes"); }} externalViewRef={smeViewRef} comments={smeComments} lineOffset={splitSource.smeStartLine - 1} onSelectionChange={setSelection} /></div></CardBody></Card>
+        <Card className="test-editor-card"><CardTitle><span>SME input</span><Label color="blue">Editable</Label></CardTitle><CardBody><div className="test-editor-surface"><MarkdownCodeEditor value={splitSource.sme} onChange={(next) => { setMarkdown(splitSource.immutable + next); setStatus("Unsaved changes"); }} externalViewRef={smeViewRef} comments={smeComments} lineOffset={splitSource.smeStartLine - 1} onSelectionChange={setSelection} changeFilter={changeIsInsideSmeRange} /></div></CardBody></Card>
       </main></>}
       <aside className={`test-editor-sidebar test-editor-comments${splitLayout ? " split-comments" : ""}${commentsOpen ? " is-open" : ""}`} aria-label="Comments">
         <div className="test-editor-sidebar-heading"><strong>Comments</strong><div><span>{comments.length}</span><Button variant="plain" size="sm" aria-label="Close comments drawer" onClick={() => setCommentsOpen(false)}>×</Button></div></div>
