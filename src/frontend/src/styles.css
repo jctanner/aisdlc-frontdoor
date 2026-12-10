@@ -304,3 +304,9 @@ body { margin: 0; background: #f4f6f8; color: #17212b; }
 .jira-sync-badge:focus-visible { outline: 2px solid var(--pf-t--global--border--color--clicked, #0066cc); outline-offset: 2px; border-radius: 4px; }
 .jira-sync-popover p { margin: 0 0 8px; }
 .jira-sync-popover p:last-child { margin-bottom: 0; }
+.jira-sync-actions { display: flex; gap: 8px; margin-top: 4px; }
+.jira-sync-error { color: var(--pf-t--global--text--color--status--danger--default, #b1380b); }
+.jira-compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.jira-compare-grid h3 { font-weight: 700; margin-bottom: 8px; }
+.jira-compare-grid pre { max-height: 60vh; overflow: auto; white-space: pre-wrap; font-size: 12px; padding: 12px; border: 1px solid var(--pf-t--global--border--color--default, #d2d2d2); border-radius: 6px; }
+@media (max-width: 760px) { .jira-compare-grid { grid-template-columns: 1fr; } }

@@ -45,6 +45,7 @@ carried.
   separate CI run. Provenance on the comment records what was reviewed.
 - STRATs edited in Jira after the push, or created outside the portal, still
   need the CI path. Since the Jira sync status (2026-12-10) the portal detects
-  Jira-side edits after a push and shows "Jira changed" on the STRAT; acting
-  on it (pull, then CI re-evaluation) is still manual until the Sync button
-  lands. Sign-off pulls and pushes the final content.
+  Jira-side edits after a push and shows "Jira changed" on the STRAT. Its
+  Sync action pulls the edited strategy, clears the carried verdict label in
+  Jira and returns the STRAT to CI re-evaluation. Sign-off pulls and pushes
+  the final content.

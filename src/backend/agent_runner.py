@@ -1770,6 +1770,39 @@ so the following sign-off step can read `{local_dir}/strat-tasks/{strat_key}.md`
     }
 
 
+async def pull_strategy_direct(feature_id: str, strat_key: str) -> dict:
+    """Pull the Jira strategy into the human/local workspace with strat-creator's
+    pull script directly (deterministic; no Claude run). Used by Jira sync."""
+    run_dir = _ensure_strat_workspace(feature_id, "local")
+    local_dir = run_dir / "local"
+    script = STRAT_CREATOR_PLUGIN / "scripts" / "pull_strategy.py"
+    command = [sys.executable, str(script), strat_key, "--local-dir", str(local_dir)]
+    process_run = _prepare_claude_run(feature_id, "strategy-pull-sync", "local")
+    try:
+        result = await asyncio.to_thread(
+            subprocess.run,
+            process_run.wrap_command(command),
+            cwd=str(run_dir),
+            env=_claude_env(STRAT_WORKSPACE_ROOT=str(run_dir), STRAT_PLUGIN_ROOT=str(STRAT_CREATOR_PLUGIN), **process_run.otel_env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        process_run.raw_log.write(result.stdout or b"")
+        process_run.raw_log.flush()
+    finally:
+        process_run.raw_log.close()
+    output = (result.stdout or b"").decode(errors="replace").strip()
+    strategy_path = local_dir / "strat-tasks" / f"{strat_key}.md"
+    if result.returncode != 0 or not strategy_path.exists():
+        raise RuntimeError(f"pull_strategy.py failed for {strat_key}: {output[-2000:]}")
+    return {
+        "status": "pulled",
+        "artifact_path": str(strategy_path.relative_to(PROJECT_ROOT)),
+        "execution_mode": "human/local",
+        "summary": output[-2000:] or f"Pulled {strat_key} from Jira",
+    }
+
+
 async def signoff_strategy(
     feature_id: str,
     strat_key: str,

@@ -46,6 +46,7 @@ from agent_runner import re_evaluate_strategy as re_evaluate_ci_strategy
 from agent_runner import review_strategy as review_local_strategy
 from agent_runner import push_strategy as push_local_strategy
 from agent_runner import pull_strategy as pull_local_strategy
+from agent_runner import pull_strategy_direct
 from agent_runner import signoff_strategy as signoff_local_strategy
 from agent_runner import run_epic_decomposition
 
@@ -928,6 +929,139 @@ def _update_jira_sync(item: dict) -> bool:
     return False
 
 
+# States after sign-off: frontdoor no longer pulls Jira edits into the workflow.
+SIGNED_OFF_STATES = {"Feature ready", "EPIC decomposition running", "EPIC decomposition failed", "EPIC submission running", "EPIC submission failed", "Epics submitted"}
+# Pushed and waiting for, or holding, Jira's verdict.
+PUSHED_STATES = {"Awaiting Jira review", "Jira review", "STRAT Jira review failed", "Ready for sign-off"}
+
+
+def _acknowledge_jira_side(strat: dict, reason: str) -> None:
+    """Accept Jira's current content as the baseline without pulling it."""
+    baseline = strat.setdefault("jira_sync_baseline", {})
+    baseline.update({"jira_fingerprint": JIRA_STATE["fingerprints"].get(strat["key"]), "at": now(), "reason": reason, "adopted": False})
+
+
+def _set_strat_state(item: dict, strat_state: str, state: str, next_action: str) -> None:
+    item["strat"]["state"] = strat_state
+    item["state"] = state
+    item["next_action"] = next_action
+
+
+async def _sync_with_jira(item: dict, resolution: str) -> dict:
+    """Read Jira now and reconcile the STRAT with it (the Sync button).
+
+    - Jira changed: pull Jira's strategy into the SME workspace (strat-creator's
+      pull script, no model run). Reviews no longer cover the text, so the
+      verdict is cleared; a pushed STRAT goes back to CI re-evaluation.
+      Before SME input there is no SME copy yet: the pull for SME input will
+      take Jira's text, so the edits are only acknowledged. After sign-off
+      frontdoor does not pull; the edits are acknowledged.
+    - Local changed: nothing to do here; the push sends local edits.
+    - Both changed: the caller picks keep_jira (pull as above, local edits are
+      kept in a snapshot) or keep_local (the next push replaces Jira's edits).
+    - Verdict differs: frontdoor takes Jira's label, since later steps check it.
+    """
+    strat = item.get("strat") or {}
+    strat_key = strat.get("key")
+    if not strat_key:
+        raise HTTPException(status_code=409, detail="This feature has no STRAT to sync")
+    if FEATURE_TASKS.get(item["id"]):
+        raise HTTPException(status_code=409, detail="Wait for the running step to finish before syncing with Jira")
+    await sync_jira_now()
+    _update_jira_sync(item)
+    sync = strat.get("jira_sync") or {}
+    status = sync.get("status")
+    if status not in {"in_sync", "jira_changed", "local_changed", "both_changed"}:
+        raise HTTPException(status_code=502, detail=sync.get("detail") or f"{strat_key} could not be read from Jira")
+    if status == "both_changed" and not resolution:
+        raise HTTPException(status_code=409, detail=f"Jira's copy of {strat_key} and the local strategy both changed. Choose which to keep.")
+    messages: list[str] = []
+    kind = "done"
+    local_path = LOCAL_WORKSPACE_ROOT / item["id"] / "local" / "strat-tasks" / f"{strat_key}.md"
+
+    if status == "local_changed":
+        messages.append(f"Local strategy changes are not in Jira yet; push the strategy to send them")
+    elif status == "both_changed" and resolution == "keep_local":
+        _acknowledge_jira_side(strat, "kept local over Jira edits")
+        messages.append(f"Kept the local strategy; the next push replaces the Jira edits to {strat_key}")
+        kind = "waiting"
+    elif status in {"jira_changed", "both_changed"}:
+        if strat.get("state") in SIGNED_OFF_STATES:
+            _acknowledge_jira_side(strat, "acknowledged after sign-off")
+            messages.append(f"{strat_key} was edited in Jira after sign-off; frontdoor does not pull after sign-off")
+            kind = "waiting"
+        elif not local_path.exists():
+            _acknowledge_jira_side(strat, "acknowledged before SME input")
+            messages.append(f"{strat_key} was edited in Jira; the edits are pulled with the strategy when SME input is saved")
+        else:
+            if status == "both_changed":
+                capture_strat_snapshot(item, "before_jira_sync", strategy_markdown=strip_frontmatter(local_path.read_text(encoding="utf-8")).strip())
+            try:
+                await pull_strategy_direct(item["id"], strat_key)
+            except (OSError, RuntimeError) as exc:
+                raise HTTPException(status_code=502, detail=f"Could not pull {strat_key} from Jira: {exc}") from exc
+            strat["strategy_markdown"] = strip_frontmatter(local_path.read_text(encoding="utf-8")).strip()
+            if strat.get("review"):
+                strat["review"]["stale"] = True
+            strat.pop("verdict", None)
+            if strat.get("state") in PUSHED_STATES:
+                # Jira's verdict judged the text before the edits: clear it
+                # so the CI re-evaluation decides again.
+                try:
+                    await asyncio.to_thread(
+                        _jira_request,
+                        f"/rest/api/2/issue/{strat_key}",
+                        payload={"update": {"labels": [{"remove": label} for label in CI_VERDICT_LABELS]}},
+                        method="PUT",
+                    )
+                except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
+                    raise HTTPException(status_code=502, detail=f"Pulled {strat_key}, but could not clear its Jira verdict label: {exc}") from exc
+                strat["ci_label"] = None
+                strat.pop("jira_review", None)
+                _set_strat_state(item, "Awaiting Jira review", "STRAT awaiting Jira review", "Run CI re-evaluation (refine → review)")
+                messages.append(f"Pulled the Jira edits to {strat_key}; its verdict was cleared, so CI re-evaluation runs next")
+            else:
+                _set_strat_state(item, "Needs refinement", "STRAT needs refinement", "Refine strategy")
+                messages.append(f"Pulled the Jira edits to {strat_key}; refine and review the strategy again")
+            rebaseline_jira_sync(item, "pulled by Jira sync")
+            kind = "waiting"
+
+    claimed = strat.get("ci_label")
+    if claimed:
+        try:
+            labels = await asyncio.to_thread(_jira_strategy_labels, strat_key)
+        except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
+            raise HTTPException(status_code=502, detail=f"Could not read the Jira labels of {strat_key}: {exc}") from exc
+        jira_verdicts = [label for label in labels if label in CI_VERDICT_LABELS]
+        if jira_verdicts != [claimed]:
+            taken = jira_verdicts[0] if len(jira_verdicts) == 1 else None
+            strat["ci_label"] = taken
+            if taken != "strat-creator-rubric-pass":
+                strat.pop("verdict", None)
+            if not strat.get("sme_input") and taken is None:
+                review = strat.setdefault("review", {})
+                review.update({"status": "error", "pass": False, "summary": f"Jira has no verdict label for {strat_key}, so the initial review's result is not in Jira. Run the review again."})
+                _set_strat_state(item, "STRAT review failed", "STRAT review failed", "Review strategy")
+            elif strat.get("sme_input") and strat.get("state") in PUSHED_STATES and taken != "strat-creator-rubric-pass":
+                _set_strat_state(item, "Awaiting Jira review", "STRAT awaiting Jira review", "Run CI re-evaluation (refine → review)")
+            messages.append(f"Took Jira's verdict for {strat_key}: {taken or 'no verdict label'} (frontdoor had {claimed})")
+            kind = "waiting"
+
+    if not messages:
+        messages.append(f"{strat_key} is in sync with Jira")
+    item["updated_at"] = now()
+    item["activity"].insert(0, activity("Jira sync: " + "; ".join(messages), kind))
+    preview = item["rfe"].get("preview") or {}
+    item["workflow"] = _annotate_workflow(item, workflow(
+        item["rfe"]["state"], strat.get("state"), item["rfe"].get("target_version"), item["rfe"].get("labels", []),
+        preview.get("status"), (preview.get("review") or {}).get("status"), item["rfe"].get("product_documentation_required"),
+    ))
+    persist_feature(item)
+    # Read Jira again so the returned status reflects this sync.
+    await sync_jira_now()
+    return FEATURES.get(item["id"], item)
+
+
 def _epic_refresh_eligible(item: dict) -> bool:
     strat = item.get("strat") or {}
     epics = item.get("epics") or {}
@@ -1687,8 +1821,11 @@ class ActionRequest(BaseModel):
         "run_rfe_quality_gate",
         "run_epic_decomposition",
         "cancel_process",
+        "sync_jira",
     ]
     rfe_input: RFEInput | None = None
+    # sync_jira only: how to resolve "both changed".
+    resolution: Literal["", "keep_jira", "keep_local"] = ""
     title: str = ""
     target_version: str = ""
     product_documentation_required: str = ""
@@ -2238,6 +2375,26 @@ def read_feature_snapshot(feature_id: str, snapshot_id: str) -> dict:
     return {**entry, "content": content}
 
 
+@app.get("/api/features/{feature_id}/jira-strategy")
+async def read_jira_strategy(feature_id: str) -> dict:
+    """The local strategy and Jira's copy, for comparing them before a sync."""
+    item = get_feature(feature_id)
+    strat_key = (item.get("strat") or {}).get("key")
+    if not strat_key:
+        raise HTTPException(status_code=409, detail="This feature has no STRAT")
+
+    def jira_markdown() -> str:
+        return _jira_strategy_markdown(strat_key, _jira_request(f"/rest/api/2/issue/{strat_key}").get("fields", {})).strip()
+
+    try:
+        jira = await asyncio.to_thread(jira_markdown)
+    except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
+        raise HTTPException(status_code=502, detail=f"Could not read {strat_key} from Jira: {exc}") from exc
+    path = _sync_local_strategy_path(feature_id, strat_key)
+    local = strip_frontmatter(path.read_text(encoding="utf-8")).strip() if path.exists() else ""
+    return {"key": strat_key, "local": local, "jira": jira}
+
+
 @app.get("/api/strats/{strat_key}")
 def read_strat(strat_key: str) -> dict:
     normalized = strat_key.strip().upper()
@@ -2459,6 +2616,9 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
         track_feature_task(feature_id, task)
         task.add_done_callback(lambda completed: finish_feature_task(EPIC_TASKS, job_id, feature_id, completed))
         return item
+
+    if action == "sync_jira":
+        return await _sync_with_jira(item, request.resolution)
 
     if action == "cancel_process":
         preview = item["rfe"].get("preview") or {}
