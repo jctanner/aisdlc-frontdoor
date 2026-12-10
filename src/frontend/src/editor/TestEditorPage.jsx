@@ -3,8 +3,8 @@ import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { extractHeadings } from "./markdownOutline";
 import { locateQuote } from "./reviewNotes";
 import { Button, Card, CardBody, CardTitle, Label, PageSection } from "@patternfly/react-core";
-import { splitFrontmatter, joinFrontmatter } from "./feasibility/markdownEnvelope";
-import fixture from "./feasibility/fixture.md?raw";
+import { splitFrontmatter, joinFrontmatter } from "./markdownEnvelope";
+import fixture from "./fixture.md?raw";
 
 const storageKey = "ai-sdlc.test-editor.document.v1";
 const commentsStorageKey = "ai-sdlc.test-editor.comments.v1";

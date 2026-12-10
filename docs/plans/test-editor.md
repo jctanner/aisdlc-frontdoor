@@ -13,10 +13,11 @@ feasibility work.
 - **Engine.** The editable surface is CodeMirror 6 Markdown source, not a
   Tiptap rich-text view. Markdown text is the only content authority, so there
   is no Markdown → Tiptap JSON → Markdown round trip in the product path. The
-  phase 1 Tiptap modules and tests under `src/frontend/src/editor/feasibility/`
-  are research artifacts; the page imports only `markdownEnvelope.js` from
-  them. Their ProseMirror lock plugin and block-ID anchoring do not apply to
-  CodeMirror.
+  phase 1 Tiptap modules, their tests and the `@tiptap/*` and `jsdom`
+  dependencies were removed once CodeMirror was chosen; they remain in git
+  history (`src/frontend/src/editor/feasibility/` before the removal commit).
+  The frontmatter helpers (`editor/markdownEnvelope.js`) and the sample
+  strategy (`editor/fixture.md`) moved up into `editor/`.
 - **Shared editor.** `editor/MarkdownCodeEditor.jsx` is the CodeMirror
   component used by `/test-editor` and by the feature workspace;
   `editor/markdownOutline.js` builds the numbered heading TOC.
@@ -48,7 +49,7 @@ feasibility work.
 ### Commands
 
 ```bash
-npm --prefix src/frontend run test        # unit tests (review notes, feasibility)
+npm --prefix src/frontend run test        # unit tests (review notes, frontmatter)
 npm --prefix src/frontend run build
 FRONTDOOR_E2E_URL=http://127.0.0.1:8127 npm --prefix src/frontend run test:e2e
 ```
