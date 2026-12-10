@@ -808,7 +808,7 @@ JIRA_SYNC_SECONDS = float(os.getenv("FRONTDOOR_JIRA_SYNC_SECONDS", "15"))
 # What the last completed read saw: labels and epic snapshots per STRAT key.
 # "started" is when that read began; data older than a feature's last local
 # change is not applied to it (see _jira_state_fresh_for).
-JIRA_STATE: dict = {"started": 0.0, "finished_at": None, "error": None, "labels": {}, "epics": {}}
+JIRA_STATE: dict = {"started": 0.0, "finished_at": None, "error": None, "labels": {}, "fingerprints": {}, "epics": {}}
 # time.time() of each feature's last local change (action or finished job).
 LOCAL_CHANGES: dict[str, float] = {}
 _JIRA_SYNC_WAKE: asyncio.Event | None = None
@@ -827,6 +827,107 @@ def _jira_state_fresh_for(feature_id: str) -> bool:
     return JIRA_STATE["started"] > LOCAL_CHANGES.get(feature_id, 0.0)
 
 
+# --- Jira sync status ---------------------------------------------------------
+#
+# Jira stores the strategy in a different form from the local file (the
+# description plus a strategy attachment), so the two cannot be compared
+# directly. Instead, whenever frontdoor itself writes the strategy to Jira or
+# pulls it from Jira, it records a sync baseline: a hash of the local file and
+# a fingerprint of the Jira issue. Later reads compare against that baseline:
+# a changed Jira fingerprint means someone edited the STRAT outside frontdoor;
+# a changed local hash means local edits that are not in Jira yet.
+
+
+def _jira_strategy_fingerprint(strat_key: str, fields: dict) -> str:
+    """Fingerprint of the Jira-side strategy content (no attachment download)."""
+    attachment = next(
+        (item for item in fields.get("attachment") or [] if item.get("filename") == f"{strat_key}-strategy.md"),
+        {},
+    )
+    content = {
+        "summary": fields.get("summary"),
+        "description": fields.get("description"),
+        "strategy_attachment": [attachment.get("id"), attachment.get("size")],
+    }
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _sync_local_strategy_path(feature_id: str, strat_key: str) -> Path:
+    """The strategy file frontdoor would push next: the SME copy once it exists."""
+    local = LOCAL_WORKSPACE_ROOT / feature_id / "local" / "strat-tasks" / f"{strat_key}.md"
+    return local if local.exists() else CI_WORKSPACE_ROOT / feature_id / "artifacts" / "strat-tasks" / f"{strat_key}.md"
+
+
+def _sync_local_sha256(feature_id: str, strat_key: str) -> str | None:
+    path = _sync_local_strategy_path(feature_id, strat_key)
+    try:
+        return hashlib.sha256(strip_frontmatter(path.read_text(encoding="utf-8")).strip().encode("utf-8")).hexdigest()
+    except OSError:
+        return None
+
+
+def rebaseline_jira_sync(item: dict, reason: str) -> None:
+    """Record a sync point after frontdoor wrote the strategy to Jira or pulled it.
+
+    The local hash is taken now; the Jira fingerprint is filled in by the next
+    background read that starts after this point.
+    """
+    strat = item.get("strat") or {}
+    if not strat.get("key"):
+        return
+    strat["jira_sync_baseline"] = {
+        "local_sha256": _sync_local_sha256(item["id"], strat["key"]),
+        "jira_fingerprint": None,
+        "at": now(),
+        "reason": reason,
+    }
+    note_local_change(item["id"])
+
+
+def _update_jira_sync(item: dict) -> bool:
+    """Recompute strat["jira_sync"] from the last Jira read. Returns True if it changed."""
+    strat = item.get("strat") or {}
+    strat_key = strat.get("key")
+    if not strat_key or not _jira_state_fresh_for(item["id"]):
+        return False
+    if FEATURE_TASKS.get(item["id"]):
+        # A running job may be writing to Jira itself; its end is the next
+        # sync point, so hold the last status until then.
+        return False
+    previous = strat.get("jira_sync")
+    fingerprint = JIRA_STATE["fingerprints"].get(strat_key)
+    labels = JIRA_STATE["labels"].get(strat_key)
+    local_sha = _sync_local_sha256(item["id"], strat_key)
+    baseline = strat.get("jira_sync_baseline")
+    if fingerprint is None or labels is None:
+        sync = {"status": "unknown", "detail": JIRA_STATE.get("error") or f"{strat_key} could not be read from Jira"}
+    else:
+        if not baseline:
+            # Features pushed before sync tracking existed: start tracking
+            # from what is there now. Earlier divergence cannot be known.
+            baseline = {"local_sha256": local_sha, "jira_fingerprint": fingerprint, "at": now(), "reason": "tracking started", "adopted": True}
+            strat["jira_sync_baseline"] = baseline
+        elif baseline.get("jira_fingerprint") is None:
+            baseline["jira_fingerprint"] = fingerprint
+        jira_changed = fingerprint != baseline.get("jira_fingerprint")
+        local_changed = local_sha != baseline.get("local_sha256")
+        status = (
+            "both_changed" if jira_changed and local_changed
+            else "jira_changed" if jira_changed
+            else "local_changed" if local_changed
+            else "in_sync"
+        )
+        sync = {"status": status, "baseline_at": baseline.get("at"), "baseline_reason": baseline.get("reason"), "adopted": bool(baseline.get("adopted"))}
+        claimed = strat.get("ci_label")
+        jira_verdicts = [label for label in labels if label in CI_VERDICT_LABELS]
+        if claimed and jira_verdicts != [claimed]:
+            sync["verdict"] = {"frontdoor": claimed, "jira": jira_verdicts}
+    if sync != previous:
+        strat["jira_sync"] = sync
+        return True
+    return False
+
+
 def _epic_refresh_eligible(item: dict) -> bool:
     strat = item.get("strat") or {}
     epics = item.get("epics") or {}
@@ -835,7 +936,7 @@ def _epic_refresh_eligible(item: dict) -> bool:
 
 def _collect_jira_state(local_remote_keys: set[str], label_keys: list[str], epic_keys: list[str]) -> dict:
     """Read Jira (blocking; run in a worker thread). Touches no shared state."""
-    result: dict = {"jira_items": None, "labels": {}, "epics": {}, "error": None}
+    result: dict = {"jira_items": None, "labels": {}, "fingerprints": {}, "epics": {}, "error": None}
     errors = (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError)
     try:
         rfe_issues = _jira_search("project = RHAIRFE ORDER BY created DESC")
@@ -850,9 +951,11 @@ def _collect_jira_state(local_remote_keys: set[str], label_keys: list[str], epic
         result["error"] = f"Jira search failed: {exc}"
     for key in label_keys:
         try:
-            result["labels"][key] = _jira_strategy_labels(key)
+            fields = _jira_request(f"/rest/api/2/issue/{key}").get("fields", {})
+            result["labels"][key] = fields.get("labels") or []
+            result["fingerprints"][key] = _jira_strategy_fingerprint(key, fields)
         except errors as exc:
-            result["error"] = result["error"] or f"Jira labels for {key} could not be read: {exc}"
+            result["error"] = result["error"] or f"Jira issue {key} could not be read: {exc}"
     for key in epic_keys:
         try:
             result["epics"][key] = _jira_epic_snapshot(key)
@@ -873,10 +976,14 @@ def _apply_jira_state(started: float, result: dict) -> None:
         "finished_at": now(),
         "error": result["error"],
         "labels": result["labels"],
+        "fingerprints": result["fingerprints"],
         "epics": result["epics"],
     })
     for feature_id in [key for key in FEATURES if key.startswith("feature-")]:
         _refresh_submitted_feature(feature_id)
+        item = FEATURES.get(feature_id)
+        if item and _update_jira_sync(item):
+            persist_feature(item)
 
 
 async def sync_jira_now() -> None:
@@ -2536,6 +2643,9 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
             result["stdout"] = pull.get("stdout", [])
             result["parsed_stdout"] = pull.get("parsed_stdout", [])
             item["strat"]["pull"] = result
+            # The pulled file is Jira's strategy: a sync point. The SME input
+            # saved next is then a local change until it is pushed.
+            rebaseline_jira_sync(item, "pulled for SME input")
             persist_feature(item)
         try:
             _save_strategy_sme_input(item, request.sme_input)
@@ -2959,6 +3069,11 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
     result["parsed_stdout"] = phase_data.get("parsed_stdout", [])
     result["job_id"] = job_id
     item["strat"][phase] = result
+    # Phases that write the strategy to Jira or pull it from Jira are sync
+    # points: the initial review (pushes first), push, CI re-evaluation
+    # (refine and push) and sign-off (pulls).
+    if phase in {"push", "jira_review", "signoff"} or (phase == "review" and not item["strat"].get("sme_input")):
+        rebaseline_jira_sync(item, {"review": "initial CI push", "push": "pushed", "jira_review": "CI re-evaluation push", "signoff": "sign-off pull"}[phase])
 
     if phase == "refine":
         item["strat"]["strategy_markdown"] = result.get("markdown", "")

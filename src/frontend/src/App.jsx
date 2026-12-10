@@ -19,6 +19,7 @@ import {
   MenuToggle,
   Page,
   PageSection,
+  Popover,
   SearchInput,
   Select,
   SelectOption as PatternFlySelectOption,
@@ -610,6 +611,40 @@ const lifecycleTabLabels = {
 const SME_INPUT_CLOSED_STATES = new Set(["Awaiting Jira review", "Jira review", "STRAT awaiting Jira review", "Ready for sign-off", "STRAT ready for sign-off", "Feature ready", "STRAT feature-ready", "EPIC decomposition running", "EPIC decomposition failed", "Epics submitted"]);
 const SME_INPUT_CLOSED_NOTE = "SME input is closed: the strategy has been pushed to Jira for review, signed off or decomposed into epics.";
 
+const JIRA_SYNC_STATES = {
+  in_sync: { text: "In sync with Jira", color: "green" },
+  jira_changed: { text: "Jira changed", color: "orange" },
+  local_changed: { text: "Local changes not pushed", color: "blue" },
+  both_changed: { text: "Jira and local both changed", color: "red" },
+  unknown: { text: "Jira sync unknown", color: "grey" },
+};
+
+const formatSyncTime = (value) => {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "an unknown time";
+};
+
+// Whether the STRAT's Jira copy and the local strategy have changed since the
+// last point frontdoor pushed or pulled it, and whether Jira holds the review
+// verdict frontdoor records. Computed by the backend's background Jira read.
+function JiraSyncBadge({ strat }) {
+  const sync = strat?.jira_sync;
+  if (!strat?.key || !sync) return null;
+  const state = JIRA_SYNC_STATES[sync.status] || JIRA_SYNC_STATES.unknown;
+  const since = `${sync.baseline_reason || "the last sync"} (${formatSyncTime(sync.baseline_at)})`;
+  const explanation = {
+    in_sync: `Neither Jira's copy of ${strat.key} nor the local strategy has changed since ${since}.`,
+    jira_changed: `${strat.key} was edited in Jira after ${since}. The local strategy and any review verdict do not cover those edits.`,
+    local_changed: `The local strategy has changes since ${since} that are not in Jira yet. Push the strategy to send them.`,
+    both_changed: `Jira's copy of ${strat.key} and the local strategy have both changed since ${since}.`,
+    unknown: sync.detail || `${strat.key} could not be read from Jira.`,
+  }[sync.status] || sync.detail || "";
+  const verdict = sync.verdict;
+  const verdictText = verdict && `Frontdoor records ${verdict.frontdoor}, but Jira has ${verdict.jira?.length ? verdict.jira.join(" and ") : "no verdict label"}. Later steps check Jira's label.`;
+  const body = <div className="jira-sync-popover"><p>{explanation}</p>{sync.adopted && <p className="helper">Tracking started then; changes made before it are not known.</p>}{verdictText && <p><strong>Verdict differs.</strong> {verdictText}</p>}</div>;
+  return <Popover headerContent={`${strat.key} and Jira`} bodyContent={body} position="bottom"><button type="button" className="jira-sync-badge" aria-label={`Jira sync: ${state.text}${verdict ? "; verdict differs" : ""}`}><Label color={state.color} isCompact>{state.text}</Label>{verdict && <Label color="red" isCompact>Verdict differs</Label>}</button></Popover>;
+}
+
 const stratArtifactTabs = [
   { key: "initial", label: "Initial strategy", workflowLabel: "Create initial STRAT (CI)" },
   { key: "initial-reviewed", label: "Refined & reviewed", workflowLabel: "Create initial STRAT (CI)" },
@@ -817,7 +852,7 @@ function Workspace({ feature, onBack, onRefresh, onDelete, initialMode, initialS
       <nav className="breadcrumbs" aria-label="Breadcrumb"><Button variant="link" onClick={onBack}>Features</Button><span>/</span><span aria-current="page">{feature.title}</span></nav>
       <div className="workspace-heading">
         <div><Title headingLevel="h1">{feature.title}</Title><p className="workspace-summary" title={feature.description}>{compactDescription(feature.description, 260)}</p></div>
-        <div className="workspace-heading-actions"><div><Label color={stateVariant(feature.state)}>{feature.state}</Label><p className="ticket-line">{feature.rfe.key} {feature.strat?.key && ` · ${feature.strat.key}`}</p></div>{processRunning && <Button variant="warning" onClick={() => runAction("cancel_process")} isDisabled={busy}>{actionLabels.cancel_process}</Button>}{canDelete && <Button variant="danger" onClick={handleDelete} isDisabled={busy}>Delete feature</Button>}</div>
+        <div className="workspace-heading-actions"><div><Label color={stateVariant(feature.state)}>{feature.state}</Label><p className="ticket-line">{feature.rfe.key} {feature.strat?.key && ` · ${feature.strat.key}`}</p><JiraSyncBadge strat={feature.strat} /></div>{processRunning && <Button variant="warning" onClick={() => runAction("cancel_process")} isDisabled={busy}>{actionLabels.cancel_process}</Button>}{canDelete && <Button variant="danger" onClick={handleDelete} isDisabled={busy}>Delete feature</Button>}</div>
       </div>
       <div className={`workspace-grid feature-workspace-grid${smeEditorActive ? " is-full-editor" : ""}`}>
         {!smeEditorActive && <aside>

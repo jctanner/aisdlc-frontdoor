@@ -44,5 +44,7 @@ carried.
 - The Jira verdict is authorized by the portal's SME-round review, not by a
   separate CI run. Provenance on the comment records what was reviewed.
 - STRATs edited in Jira after the push, or created outside the portal, still
-  need the CI path; the portal does not detect Jira-side edits after a carried
-  verdict (sign-off pulls and pushes the final content).
+  need the CI path. Since the Jira sync status (2026-12-10) the portal detects
+  Jira-side edits after a push and shows "Jira changed" on the STRAT; acting
+  on it (pull, then CI re-evaluation) is still manual until the Sync button
+  lands. Sign-off pulls and pushes the final content.
