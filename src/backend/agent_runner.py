@@ -1607,6 +1607,20 @@ async def push_refined_strategy(
     }
 
 
+def newest_review_file(run_dir: Path, strat_key: str, since: float | None = None) -> Path | None:
+    """Newest strategy review file in a workspace, optionally only one written at or after ``since``."""
+    for root in (run_dir / "local" / "strat-reviews", run_dir / "artifacts" / "strat-reviews"):
+        if not root.exists():
+            continue
+        candidates = sorted(root.glob(f"*{strat_key}*review.md"), key=lambda path: path.stat().st_mtime, reverse=True)
+        if since is not None:
+            # One second of slack for filesystems with coarse timestamps.
+            candidates = [path for path in candidates if path.stat().st_mtime >= since - 1]
+        if candidates:
+            return candidates[0]
+    return None
+
+
 async def review_strategy(
     feature_id: str,
     strat_key: str,
@@ -1629,16 +1643,14 @@ The architecture context is explicitly available at `{architecture_context}`;
 all forked reviewers must use that feature-scoped path rather than resolving
 `.context/architecture-context` from the plugin or portal root.
 """
+    # Only a file written by this run is its result. An earlier review file
+    # stays on disk, and reading it after a run that stopped early reports
+    # that older verdict as this run's.
+    started = datetime.now().timestamp()
     output_text, final_text = await _run_strat_cli(feature_id, "strategy-review", prompt, on_event=on_event, workspace_root=run_dir)
-    review_roots = [run_dir / "local" / "strat-reviews", run_dir / "artifacts" / "strat-reviews"]
-    review_path = None
-    for root in review_roots:
-        candidates = sorted(root.glob(f"*{strat_key}*review.md"), key=lambda path: path.stat().st_mtime, reverse=True) if root.exists() else []
-        if candidates:
-            review_path = candidates[0]
-            break
+    review_path = newest_review_file(run_dir, strat_key, since=started)
     if not review_path:
-        raise RuntimeError(f"strategy-review did not produce a review file for {strat_key}")
+        raise RuntimeError(f"strategy-review did not write a review file for {strat_key} in this run")
     metadata = _read_frontmatter(review_path)
     review_markdown = _strip_frontmatter(review_path.read_text(encoding="utf-8")).strip()
     needs_attention = metadata.get("needs_attention") is True or str(metadata.get("recommendation", "")).upper() in {"REVISE", "REJECT"}

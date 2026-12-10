@@ -1198,6 +1198,60 @@ def hydrate_strat_review(item: dict) -> None:
         review["markdown"] = strip_frontmatter(path.read_text(encoding="utf-8")).strip()
 
 
+def _review_file_since(item: dict, started_at: str | None) -> Path | None:
+    """The review file written by the run that started at ``started_at``.
+
+    Older review files stay on disk; one written before the run started is
+    an earlier verdict, not this run's result. Without a start time nothing
+    can be attributed to the run.
+    """
+    if not started_at:
+        return None
+    try:
+        since = datetime.fromisoformat(started_at).timestamp()
+    except ValueError:
+        return None
+    path = strategy_review_artifact_path(item)
+    try:
+        return path if path and path.stat().st_mtime >= since - 1 else None
+    except OSError:
+        return None
+
+
+CI_VERDICT_LABELS = ("strat-creator-rubric-pass", "strat-creator-needs-attention")
+
+
+def _confirm_jira_verdict(strat_key: str, passed: bool) -> tuple[str | None, str]:
+    """Check that Jira carries the verdict label a CI-mode review reported.
+
+    Jira is the gate: the label decides whether later steps (pulling the
+    STRAT for SME input, sign-off) can proceed. Returns (label, "") when
+    Jira agrees, else (None, reason).
+    """
+    expected = CI_VERDICT_LABELS[0] if passed else CI_VERDICT_LABELS[1]
+    other = CI_VERDICT_LABELS[1] if passed else CI_VERDICT_LABELS[0]
+    try:
+        labels = _jira_strategy_labels(strat_key)
+    except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
+        return None, f"Jira labels for {strat_key} could not be read: {exc}"
+    if expected not in labels or other in labels:
+        found = ", ".join(label for label in labels if label in CI_VERDICT_LABELS) or "no verdict label"
+        return None, f"the review file says {expected} but Jira has {found}"
+    return expected, ""
+
+
+def _fail_strat_review(item: dict, phase: str, reason: str) -> None:
+    """Record a CI-mode review whose verdict did not reach Jira as failed."""
+    strat = item["strat"]
+    record = strat.setdefault(phase, {})
+    record.update({"status": "error", "pass": False, "summary": f"Review verdict not confirmed in Jira: {reason}. Retry the review."})
+    strat["state"] = "STRAT Jira review failed" if phase == "jira_review" else "STRAT review failed"
+    item["state"] = strat["state"]
+    item["next_action"] = "Run CI re-evaluation (refine → review)" if phase == "jira_review" else "Review strategy"
+    item["activity"].insert(0, activity(f"STRAT {'Jira ' if phase == 'jira_review' else ''}review failed: verdict not confirmed in Jira ({reason})", "waiting"))
+    persist_feature(item)
+
+
 def recover_orphaned_strat_review(item: dict) -> bool:
     """Recover a review whose worker disappeared during a backend restart.
 
@@ -1208,7 +1262,7 @@ def recover_orphaned_strat_review(item: dict) -> bool:
     review = strat.get("review") or {}
     if review.get("status") != "running" or review.get("job_id") in STRAT_TASKS:
         return False
-    path = strategy_review_artifact_path(item)
+    path = _review_file_since(item, review.get("started_at"))
     if not path:
         review.update({
             "status": "error",
@@ -1256,7 +1310,13 @@ def recover_orphaned_strat_review(item: dict) -> bool:
     })
     if total_match:
         review["score"] = int(total_match.group(1))
-    strat["ci_label"] = "strat-creator-rubric-pass" if passed else "strat-creator-needs-attention"
+    if not strat.get("sme_input"):
+        # The initial review is CI-mode: Jira's label is the verdict.
+        label, reason = _confirm_jira_verdict(strat["key"], passed)
+        if not label:
+            _fail_strat_review(item, "review", reason)
+            return True
+        strat["ci_label"] = label
     if not strat.get("sme_input"):
         strat["state"] = "Needs SME input"
         item["state"] = "STRAT needs SME input"
@@ -1721,7 +1781,7 @@ def _start_strat_phase(item: dict, feature_id: str, phase: str) -> dict:
     state, next_action = phase_labels[phase]
     job_id = uuid.uuid4().hex[:12]
     strat.setdefault(phase, {})
-    strat[phase] = {"status": "running", "job_id": job_id, "stdout": [], "parsed_stdout": []}
+    strat[phase] = {"status": "running", "job_id": job_id, "started_at": now(), "stdout": [], "parsed_stdout": []}
     strat["state"] = state
     item["state"] = state
     item["next_action"] = next_action
@@ -2824,8 +2884,14 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
         # missing review record cannot identify an initial review.
         initial_review = not item["strat"].get("sme_input")
         item["strat"]["review"]["execution_mode"] = "ci-simulation" if initial_review else "human/local"
-        if not item["strat"].get("ci_label"):
-            item["strat"]["ci_label"] = "strat-creator-rubric-pass" if result.get("pass") else "strat-creator-needs-attention"
+        if initial_review:
+            # A CI-mode review publishes its verdict as a Jira label, and
+            # the next step (pulling the STRAT for SME input) requires it.
+            label, reason = await asyncio.to_thread(_confirm_jira_verdict, strat_key, bool(result.get("pass")))
+            if not label:
+                _fail_strat_review(item, "review", reason)
+                return
+            item["strat"]["ci_label"] = label
         # The initial CI review must finish by handing control to the SME.  A
         # strategy-pull belongs to that next human/local stage and is launched
         # when SME input is saved, so an interrupted pull cannot strand the
@@ -2892,6 +2958,10 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
     if phase == "jira_review":
         item["strat"]["jira_review"] = result
         item["strat"].pop("verdict", None)
+        label, reason = await asyncio.to_thread(_confirm_jira_verdict, strat_key, bool(result.get("pass")))
+        if not label:
+            _fail_strat_review(item, "jira_review", reason)
+            return
         capture_strat_snapshot(
             item,
             "ci_re_evaluation",
