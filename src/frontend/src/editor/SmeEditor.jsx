@@ -27,7 +27,9 @@ export function strategyWithoutSmeSection(markdown) {
 
 const rejectAll = () => false;
 
-export default function SmeEditor({ strategyKey, strategyMarkdown, draft, onDraftChange, savedInput, onSave, onRefine, canSave, canRefine, saving, refining, refineLabel }) {
+export default function SmeEditor({ strategyKey, strategyMarkdown, draft, onDraftChange, savedInput, onSave, onRefine, canSave, canRefine, saving, refining, refineLabel, closedNote = "" }) {
+  // closedNote: SME input can no longer change; both panes are read-only.
+  const closed = Boolean(closedNote);
   const strategy = useMemo(() => strategyWithoutSmeSection(strategyMarkdown), [strategyMarkdown]);
   const headings = useMemo(() => extractHeadings(strategy), [strategy]);
   const strategyViewRef = useRef(null);
@@ -92,9 +94,10 @@ export default function SmeEditor({ strategyKey, strategyMarkdown, draft, onDraf
     <div className="sme-editor-bar">
       <div className="sme-editor-identity"><strong>{strategyKey}</strong><span>Staff Engineer / SME input</span></div>
       <div className="sme-editor-actions">
+        {closed ? <span className="sme-editor-closed">{closedNote}</span> : <>
         <Label color={dirty ? "orange" : savedInput.trim() ? "green" : "grey"}>{status}</Label>
         <Button variant="secondary" size="sm" onClick={onSave} isLoading={saving} isDisabled={!canSave || !dirty || !draft.trim()}>Save SME input</Button>
-        <Button variant="primary" size="sm" onClick={onRefine} isLoading={refining} isDisabled={!canRefine || dirty}>{refineLabel}</Button>
+        <Button variant="primary" size="sm" onClick={onRefine} isLoading={refining} isDisabled={!canRefine || dirty}>{refineLabel}</Button></>}
       </div>
     </div>
     <div className="sme-editor-grid" ref={gridRef} style={height ? { height } : undefined}>
@@ -105,7 +108,7 @@ export default function SmeEditor({ strategyKey, strategyMarkdown, draft, onDraf
       <section className="sme-editor-pane" aria-label="Current strategy">
         <div className="sme-editor-pane-title"><strong>Current strategy</strong><Label color="grey" isCompact>Read-only</Label>
           <span className="sme-editor-note-status">{notes.length > 0 && <span>{notes.length} review {notes.length === 1 ? "note" : "notes"}</span>}{unmatched > 0 && <Label color="orange" isCompact title="The quoted text no longer appears in the strategy, usually because refinement rewrote it.">{unmatched} not in current strategy</Label>}
-            {selection?.text.trim() && !noteTarget ? <Button variant="primary" size="sm" onClick={startNote}>Add review note · lines {selection.startLine}–{selection.endLine}</Button> : !noteTarget && <span className="sme-editor-hint">Select text to add a review note</span>}</span></div>
+            {closed ? null : selection?.text.trim() && !noteTarget ? <Button variant="primary" size="sm" onClick={startNote}>Add review note · lines {selection.startLine}–{selection.endLine}</Button> : !noteTarget && <span className="sme-editor-hint">Select text to add a review note</span>}</span></div>
         {noteTarget && <div className="sme-note-form">
           <div className="sme-note-target"><strong>Review note — {noteTarget.section || "Strategy"}</strong><span>lines {noteTarget.startLine}–{noteTarget.endLine}</span></div>
           <blockquote>{noteTarget.quote.trim()}</blockquote>
@@ -115,8 +118,8 @@ export default function SmeEditor({ strategyKey, strategyMarkdown, draft, onDraf
         <div className="sme-editor-surface"><MarkdownCodeEditor value={strategy} onChange={() => {}} externalViewRef={strategyViewRef} readOnly changeFilter={rejectAll} scrollInPane label="Current strategy (read-only)" onSelectionChange={setSelection} highlights={highlights} onPositionClick={showNoteAt} /></div>
       </section>
       <section className="sme-editor-pane" aria-label="SME input">
-        <div className="sme-editor-pane-title"><strong>SME input</strong><Label color="blue" isCompact>Editable</Label></div>
-        <div className="sme-editor-surface"><MarkdownCodeEditor value={draft} onChange={onDraftChange} externalViewRef={smeViewRef} scrollInPane label="SME input" placeholder="Constraints, architecture direction, component preferences, or risks the refined strategy must account for." /></div>
+        <div className="sme-editor-pane-title"><strong>SME input</strong>{closed ? <Label color="grey" isCompact>Closed</Label> : <Label color="blue" isCompact>Editable</Label>}</div>
+        <div className="sme-editor-surface"><MarkdownCodeEditor key={closed ? "closed" : "open"} value={draft} onChange={onDraftChange} externalViewRef={smeViewRef} readOnly={closed} changeFilter={closed ? rejectAll : null} scrollInPane label="SME input" placeholder="Constraints, architecture direction, component preferences, or risks the refined strategy must account for." /></div>
       </section>
     </div>
   </div>;

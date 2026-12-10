@@ -12,7 +12,7 @@ Phase 1 feasibility modules and checked-in synthetic fixture.
 - [x] The representative Markdown fixture renders in an editable surface.
 - [x] Markdown source is the editable authority and uses syntax highlighting.
 - [x] Browser-local saved/dirty status is visible.
-- [ ] PatternFly layout is responsive and keyboard accessible.
+- [x] PatternFly layout is responsive and keyboard accessible.
 
 ## Findings
 
@@ -93,6 +93,18 @@ Phase 1 feasibility modules and checked-in synthetic fixture.
 - Updated split-view TOC and comment navigation to scroll the correct local
   editor container instead of the hidden page-level scroller.
 
+- Review fixes (2026-12-09): comments are anchored by their quoted text, so
+  lines added above a comment no longer leave its card and highlight on other
+  content, and a comment whose text is gone is shown as stale; comments are
+  saved with the document by Save instead of on every change; clicking inside
+  a comment card (text box, Edit, Delete) no longer moves focus to the editor;
+  a new comment cancelled before it has text is discarded; comment cards are
+  keyboard-focusable and open with Enter or Space; split-view SME line numbers
+  use whole-document numbering to match comment cards; the read-only split
+  pane accepts selections for comments; the split-view comments drawer starts
+  below the control bar; the first load reports "Fixture (not saved)"; reset
+  is no longer an undo step.
+
 ## Verification
 
 - `/tmp/test-editor.sh`
@@ -107,6 +119,8 @@ Phase 1 feasibility modules and checked-in synthetic fixture.
   scrollable reference region, while the SME CodeMirror scroller has its own
   independent scroll position.
 - `npm test`: 11 passed.
+- 2026-12-09: `npm test` 19 passed; `npm run test:e2e` 9 passed against the
+  deployed front door (six `/test-editor` cases, three SME editor cases).
 - `npm run build`: passed.
 - `git diff --check`: passed.
 

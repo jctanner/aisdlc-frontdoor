@@ -2,8 +2,62 @@
 
 ## Status
 
-Reviewed proposal. Implementation has not started. Each phase below must become
-its own ledger task before work begins.
+Phases 1 and 2 are done, and the editor is integrated into the STRAT workflow
+as an optional SME input view. The design changed during phase 2: see **As
+built** below, which supersedes the Tiptap-specific sections that follow. Those
+sections are kept as the record of the original proposal and of the phase 1
+feasibility work.
+
+## As built
+
+- **Engine.** The editable surface is CodeMirror 6 Markdown source, not a
+  Tiptap rich-text view. Markdown text is the only content authority, so there
+  is no Markdown → Tiptap JSON → Markdown round trip in the product path. The
+  phase 1 Tiptap modules and tests under `src/frontend/src/editor/feasibility/`
+  are research artifacts; the page imports only `markdownEnvelope.js` from
+  them. Their ProseMirror lock plugin and block-ID anchoring do not apply to
+  CodeMirror.
+- **Shared editor.** `editor/MarkdownCodeEditor.jsx` is the CodeMirror
+  component used by `/test-editor` and by the feature workspace;
+  `editor/markdownOutline.js` builds the numbered heading TOC.
+- **Protection.** Instead of user-created locks, a transaction filter accepts
+  document changes only inside the `## Staff Engineer / SME Input` section
+  (`/test-editor`) or rejects all changes (read-only panes). The filter checks
+  every transaction, so typing, paste, cut, drop, and undo/redo are covered.
+  Programmatic document replacement (reset, external sync) bypasses the filter
+  and is kept out of undo history.
+- **Comments are anchored by quote.** A comment keeps the quoted text it was
+  made on and is located by that text (whitespace-insensitive) rather than by
+  line number or block ID, using `editor/reviewNotes.js`. Edits elsewhere
+  cannot move a comment onto other content; a comment whose quote no longer
+  exists is kept and shown as stale.
+- **Workflow integration.** The STRAT **SME input** step has a
+  **Form | Full editor** switch (`editor/SmeEditor.jsx`). The full editor
+  shows the current strategy read-only beside the editable SME input. Review
+  notes made on the strategy are stored as quoted text inside the SME input
+  itself, so they reach `strategy-refine` through the existing section with no
+  new storage or API. See
+  [the SME full editor task](../tasks/current/sme-full-editor.md).
+- **Persistence.** `/test-editor` saves the document and its comments together
+  to browser `localStorage` on Save. The workflow editor saves through the
+  existing `save_sme_input` action; SME input is closed once the strategy has
+  been pushed for CI review, signed off or decomposed.
+- **Not built.** User-created block/line/range locks, highlight colours,
+  resolve/reopen, and the production working-document API remain proposals.
+
+### Commands
+
+```bash
+npm --prefix src/frontend run test        # unit tests (review notes, feasibility)
+npm --prefix src/frontend run build
+FRONTDOOR_E2E_URL=http://127.0.0.1:8127 npm --prefix src/frontend run test:e2e
+```
+
+`test:e2e` drives a running front door with Playwright and never saves to the
+backend. Optional `FRONTDOOR_E2E_SME_FEATURE` and
+`FRONTDOOR_E2E_CLOSED_FEATURE` name features whose SME input is open or
+closed; `FRONTDOOR_E2E_CHROME` and `FRONTDOOR_E2E_RESOLVE` select a browser
+and resolve the host without DNS. See `src/frontend/e2e/editor.e2e.test.js`.
 
 ## Goal
 

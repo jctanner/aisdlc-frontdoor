@@ -1669,6 +1669,24 @@ def _materialize_ci_strategy(item: dict) -> Path:
     return path
 
 
+# STRAT states in which SME input is closed: the pushed strategy is under CI
+# review, signed off, or decomposed into epics. A failed CI re-evaluation
+# returns the STRAT to "Needs refinement", which reopens it. The frontend keeps
+# a copy of this set (SME_INPUT_CLOSED_STATES in App.jsx).
+SME_INPUT_CLOSED_STATES = frozenset({
+    "Awaiting Jira review",
+    "Jira review",
+    "STRAT awaiting Jira review",
+    "Ready for sign-off",
+    "STRAT ready for sign-off",
+    "Feature ready",
+    "STRAT feature-ready",
+    "EPIC decomposition running",
+    "EPIC decomposition failed",
+    "Epics submitted",
+})
+
+
 def _save_strategy_sme_input(item: dict, sme_input: str) -> Path:
     path = _strategy_local_path(item)
     content = path.read_text(encoding="utf-8")
@@ -2333,6 +2351,8 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
             raise HTTPException(status_code=409, detail="Wait for the current STRAT workflow step to finish before adding SME input")
         if not item["strat"].get("review") or item["strat"]["review"].get("status") == "running":
             raise HTTPException(status_code=409, detail="Wait for the initial STRAT review before adding SME input")
+        if item["strat"].get("state") in SME_INPUT_CLOSED_STATES:
+            raise HTTPException(status_code=409, detail="SME input is closed: the strategy has been pushed to Jira for review, signed off or decomposed")
         if not request.sme_input.strip():
             raise HTTPException(status_code=422, detail="SME input cannot be empty")
         local_strategy_path = LOCAL_WORKSPACE_ROOT / feature_id / "local" / "strat-tasks" / f"{item['strat']['key']}.md"

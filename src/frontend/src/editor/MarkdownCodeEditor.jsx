@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
-import { Annotation, EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Annotation, EditorState, StateEffect, StateField, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers, placeholder as placeholderText } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
@@ -49,7 +49,8 @@ export function MarkdownCodeEditor({ value, onChange, externalViewRef, comments 
     const state = EditorState.create({
       doc: value,
       extensions: [
-        lineNumbers(), history(), drawSelection(), highlightActiveLine(), syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(markdownHeadingHighlightStyle), markdown(),
+        // Number lines in the full document's terms when this pane shows part of it.
+        lineNumbers({ formatNumber: (number) => String(number + lineOffset) }), history(), drawSelection(), highlightActiveLine(), syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(markdownHeadingHighlightStyle), markdown(),
         commentHighlightField,
         ...(placeholder ? [placeholderText(placeholder)] : []),
         ...(readOnly ? [EditorView.editable.of(false)] : []),
@@ -79,7 +80,7 @@ export function MarkdownCodeEditor({ value, onChange, externalViewRef, comments 
 
   useEffect(() => {
     const view = viewRef.current;
-    if (view && view.state.doc.toString() !== value) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value }, annotations: externalSync.of(true) });
+    if (view && view.state.doc.toString() !== value) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value }, annotations: [externalSync.of(true), Transaction.addToHistory.of(false)] });
   }, [value]);
 
   useEffect(() => {

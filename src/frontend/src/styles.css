@@ -291,3 +291,10 @@ body { margin: 0; background: #f4f6f8; color: #17212b; }
 .sme-note-form textarea { min-height: 72px; resize: vertical; padding: 8px; border: 1px solid #9aa5ac; border-radius: 3px; color: #22384b; font: inherit; font-size: 13px; }
 .sme-note-actions { display: flex; gap: 4px; }
 .sme-editor-surface .cm-comment-highlight { cursor: pointer; }
+.sme-editor-closed { color: #53616c; font-size: 12px; }
+.test-editor-comment:focus-visible { outline: 2px solid #0066cc; outline-offset: 2px; }
+.test-editor-comment.is-stale { cursor: default; border-style: dashed; background: #fff; }
+.test-editor-comment.is-stale .test-editor-comment-meta strong { color: #8a5a00; }
+/* Keep the split-view comments drawer below the editor control bar so it never
+   covers the toolbar's comments toggle and save status. */
+.test-editor-workspace.is-split .test-editor-comments { top: 124px; }

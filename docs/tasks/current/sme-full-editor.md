@@ -50,8 +50,16 @@ form stays the default.
 - [x] Step 2: review notes on the strategy pane, written into the SME input as
   quoted text; quotes highlighted in the strategy; clicking a highlight shows
   its note in the SME pane.
-- [ ] Step 3: remaining `/test-editor` review fixes, Playwright coverage, and
-  update `docs/plans/test-editor.md` to the CodeMirror design.
+- [x] Step 3: remaining `/test-editor` review fixes, Playwright coverage
+  (`npm run test:e2e`), and `docs/plans/test-editor.md` updated to the
+  CodeMirror design.
+- [x] SME input closes once the strategy is pushed for CI review, signed off
+  or decomposed: the backend rejects `save_sme_input` with 409
+  (`SME_INPUT_CLOSED_STATES`), and both views become read-only with an
+  explanation. A failed CI re-evaluation returns the STRAT to "Needs
+  refinement", which reopens it.
+- [ ] Live check: save notes on a feature at the SME stage and confirm
+  `strategy-refine` acts on them.
 
 ## Verification (step 1)
 
@@ -78,6 +86,14 @@ form stays the default.
   selects its header; editing the quote in the SME pane removes the highlight
   and shows "1 not in current strategy"; the note appears in the form view's
   text box; no requests were sent and no page errors.
+
+## Verification (step 3)
+
+- `npm test`: 19 passed. `npm run test:e2e` against the deployment with
+  `FRONTDOOR_E2E_SME_FEATURE=feature-2` and
+  `FRONTDOOR_E2E_CLOSED_FEATURE=feature-3`: 9 passed, no POST requests.
+- `POST /api/features/feature-3/actions` with `save_sme_input` returned 409
+  and left the feature unchanged.
 
 ## Status
 

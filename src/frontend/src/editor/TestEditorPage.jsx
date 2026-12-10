@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { extractHeadings } from "./markdownOutline";
+import { locateQuote } from "./reviewNotes";
 import { Button, Card, CardBody, CardTitle, Label, PageSection } from "@patternfly/react-core";
 import { splitFrontmatter, joinFrontmatter } from "./feasibility/markdownEnvelope";
 import fixture from "./feasibility/fixture.md?raw";
@@ -11,7 +12,7 @@ const commentsStorageKey = "ai-sdlc.test-editor.comments.v1";
 function loadDocument() {
   try {
     const saved = JSON.parse(window.localStorage.getItem(storageKey) || "null");
-    if (saved?.content) return saved;
+    if (saved?.content) return { ...saved, fromStorage: true };
   } catch (_) {
     // Browser-local state is disposable; fall back to the checked-in fixture.
   }
@@ -60,8 +61,10 @@ export default function TestEditorPage({ onBack }) {
   const initialMarkdown = useMemo(() => joinFrontmatter(initial.frontmatter, initial.content), [initial.frontmatter, initial.content]);
   const [savedMarkdown, setSavedMarkdown] = useState(initialMarkdown);
   const [markdown, setMarkdown] = useState(initialMarkdown);
-  const [status, setStatus] = useState("Saved locally");
+  const [status, setStatus] = useState(initial.fromStorage ? "Saved locally" : "Fixture (not saved)");
   const [comments, setComments] = useState(loadComments);
+  // Comments are saved with the document, by the Save button, not on every change.
+  const [savedCommentsJson, setSavedCommentsJson] = useState(() => JSON.stringify(comments));
   const [selection, setSelection] = useState(null);
   const [editingCommentId, setEditingCommentId] = useState(null);
   const [commentDraft, setCommentDraft] = useState("");
@@ -70,15 +73,22 @@ export default function TestEditorPage({ onBack }) {
   const editorViewRef = useRef(null);
   const immutableViewRef = useRef(null);
   const smeViewRef = useRef(null);
-  const dirty = markdown !== savedMarkdown;
+  const dirty = markdown !== savedMarkdown || JSON.stringify(comments) !== savedCommentsJson;
   const headings = useMemo(() => extractHeadings(markdown), [markdown]);
   const splitSource = useMemo(() => splitSmeSource(markdown), [markdown]);
-  const immutableComments = useMemo(() => comments.filter((comment) => comment.endLine < splitSource.smeStartLine), [comments, splitSource.smeStartLine]);
-  const smeComments = useMemo(() => comments.filter((comment) => comment.startLine >= splitSource.smeStartLine), [comments, splitSource.smeStartLine]);
-
-  useEffect(() => {
-    window.localStorage.setItem(commentsStorageKey, JSON.stringify(comments));
-  }, [comments]);
+  // A comment is anchored by its quoted text, not its stored line numbers, so
+  // edits above it cannot move it onto other content. A comment whose quote is
+  // no longer in the document is kept and shown as stale.
+  const resolvedComments = useMemo(() => comments.map((comment) => {
+    const range = locateQuote(markdown, comment.quote);
+    if (!range) return { ...comment, stale: true };
+    const startLine = markdown.slice(0, range.from).split("\n").length;
+    const endLine = markdown.slice(0, range.to).split("\n").length;
+    return { ...comment, startLine, endLine: Math.max(endLine, startLine + (comment.endLine - comment.startLine)), stale: false };
+  }), [comments, markdown]);
+  const attachedComments = useMemo(() => resolvedComments.filter((comment) => !comment.stale), [resolvedComments]);
+  const immutableComments = useMemo(() => attachedComments.filter((comment) => comment.endLine < splitSource.smeStartLine), [attachedComments, splitSource.smeStartLine]);
+  const smeComments = useMemo(() => attachedComments.filter((comment) => comment.startLine >= splitSource.smeStartLine), [attachedComments, splitSource.smeStartLine]);
 
   useEffect(() => {
     setCommentsOpen(!splitLayout);
@@ -124,7 +134,9 @@ export default function TestEditorPage({ onBack }) {
   const save = () => {
     const { frontmatter, content } = splitFrontmatter(markdown);
     window.localStorage.setItem(storageKey, JSON.stringify({ version: 1, frontmatter, content, savedAt: new Date().toISOString() }));
+    window.localStorage.setItem(commentsStorageKey, JSON.stringify(comments));
     setSavedMarkdown(markdown);
+    setSavedCommentsJson(JSON.stringify(comments));
     setStatus("Saved locally");
   };
 
@@ -135,6 +147,7 @@ export default function TestEditorPage({ onBack }) {
     window.localStorage.removeItem(storageKey);
     setSavedMarkdown(resetMarkdown);
     setComments([]);
+    setSavedCommentsJson("[]");
     setSelection(null);
     setEditingCommentId(null);
     setCommentDraft("");
@@ -157,6 +170,12 @@ export default function TestEditorPage({ onBack }) {
     setEditingCommentId(null);
     setCommentDraft("");
   };
+  const cancelComment = (commentId) => {
+    // A comment that was never given text is discarded rather than kept empty.
+    setComments((current) => current.filter((comment) => comment.id !== commentId || comment.body.trim()));
+    setEditingCommentId(null);
+    setCommentDraft("");
+  };
   const deleteComment = (commentId) => {
     setComments((current) => current.filter((comment) => comment.id !== commentId));
     if (editingCommentId === commentId) { setEditingCommentId(null); setCommentDraft(""); }
@@ -170,16 +189,16 @@ export default function TestEditorPage({ onBack }) {
   return <PageSection className="test-editor-page">
     <div className="test-editor-control-bar">
       <div className="test-editor-document-identity"><Button variant="link" size="sm" onClick={onBack}>← Features</Button><span className="test-editor-control-divider" /><strong>RHAISTRAT-2.md</strong><Label color="blue">Local</Label></div>
-      <div className="test-editor-controls"><Button variant="primary" size="sm" onClick={save} isDisabled={!dirty}>Save</Button><Button variant="secondary" size="sm" onClick={reset}>Reset</Button><label className="test-editor-layout-select"><select aria-label="Editor layout" value={splitLayout ? "split" : "single"} onChange={(event) => setSplitLayout(event.target.value === "split")}><option value="single">Single document</option><option value="split">Split SME input</option></select></label><Button variant="secondary" size="sm" aria-expanded={commentsOpen} onClick={() => setCommentsOpen((open) => !open)}>{commentsOpen ? "Hide" : "Show"} comments ({comments.length})</Button><Label color={dirty ? "orange" : "green"}>{status}</Label></div>
+      <div className="test-editor-controls"><Button variant="primary" size="sm" onClick={save} isDisabled={!dirty}>Save</Button><Button variant="secondary" size="sm" onClick={reset}>Reset</Button><label className="test-editor-layout-select"><select aria-label="Editor layout" value={splitLayout ? "split" : "single"} onChange={(event) => setSplitLayout(event.target.value === "split")}><option value="single">Single document</option><option value="split">Split SME input</option></select></label><Button variant="secondary" size="sm" aria-expanded={commentsOpen} onClick={() => setCommentsOpen((open) => !open)}>{commentsOpen ? "Hide" : "Show"} comments ({comments.length})</Button><Label color={dirty ? "orange" : "green"}>{dirty ? "Unsaved changes" : status}</Label></div>
     </div>
     <div className={`test-editor-workspace${splitLayout ? " is-split" : ""}${commentsOpen ? "" : " comments-closed"}`}>
       {!splitLayout && <>{toc}<main>
         <Card className="test-editor-card"><CardTitle><span>Markdown source</span><span className="test-editor-badges"><Label color="orange">Browser-local</Label><Label color="blue">SME input only</Label><Label color="grey">Syntax highlighted</Label></span></CardTitle><CardBody>
-          <div className="test-editor-surface"><MarkdownCodeEditor value={markdown} onChange={(next) => { setMarkdown(next); setStatus("Unsaved changes"); }} externalViewRef={editorViewRef} comments={comments} onSelectionChange={setSelection} changeFilter={changeIsInsideSmeRange} /></div>
+          <div className="test-editor-surface"><MarkdownCodeEditor value={markdown} onChange={(next) => { setMarkdown(next); setStatus("Unsaved changes"); }} externalViewRef={editorViewRef} comments={attachedComments} onSelectionChange={setSelection} changeFilter={changeIsInsideSmeRange} /></div>
         </CardBody></Card>
       </main></>}
       {splitLayout && <><div className="test-editor-split-reference">{toc}<main className="test-editor-split-pane">
-        <Card className="test-editor-card"><CardTitle><span>Immutable Markdown</span><Label color="grey">Read-only</Label></CardTitle><CardBody><div className="test-editor-surface"><MarkdownCodeEditor value={splitSource.immutable} onChange={() => {}} externalViewRef={immutableViewRef} comments={immutableComments} readOnly changeFilter={changeIsInsideSmeRange} /></div></CardBody></Card>
+        <Card className="test-editor-card"><CardTitle><span>Immutable Markdown</span><Label color="grey">Read-only</Label></CardTitle><CardBody><div className="test-editor-surface"><MarkdownCodeEditor value={splitSource.immutable} onChange={() => {}} externalViewRef={immutableViewRef} comments={immutableComments} onSelectionChange={setSelection} readOnly changeFilter={changeIsInsideSmeRange} /></div></CardBody></Card>
       </main></div><main className="test-editor-split-pane">
         <Card className="test-editor-card"><CardTitle><span>SME input</span><Label color="blue">Editable</Label></CardTitle><CardBody><div className="test-editor-surface"><MarkdownCodeEditor value={splitSource.sme} onChange={(next) => { setMarkdown(splitSource.immutable + next); setStatus("Unsaved changes"); }} externalViewRef={smeViewRef} comments={smeComments} lineOffset={splitSource.smeStartLine - 1} onSelectionChange={setSelection} changeFilter={changeIsInsideSmeRange} /></div></CardBody></Card>
       </main></>}
@@ -187,10 +206,12 @@ export default function TestEditorPage({ onBack }) {
         <div className="test-editor-sidebar-heading"><strong>Comments</strong><div><span>{comments.length}</span><Button variant="plain" size="sm" aria-label="Close comments drawer" onClick={() => setCommentsOpen(false)}>×</Button></div></div>
         {selection && <div className="test-editor-selection"><strong>Lines {selection.startLine}–{selection.endLine} selected</strong><Button variant="primary" size="sm" onClick={addComment}>Add comment</Button></div>}
         {comments.length === 0 && !selection && <div className="test-editor-empty"><strong>No comments yet</strong><p>Select one or more lines to leave a review comment.</p></div>}
-        <div className="test-editor-comment-list">{comments.map((comment) => <article className="test-editor-comment" key={comment.id} onClick={() => focusComment(comment)}>
-          <div className="test-editor-comment-meta"><strong>Lines {comment.startLine}–{comment.endLine}</strong><button type="button" onClick={() => deleteComment(comment.id)}>Delete</button></div>
+        <div className="test-editor-comment-list">{resolvedComments.map((comment) => <article className={`test-editor-comment${comment.stale ? " is-stale" : ""}`} key={comment.id} tabIndex={comment.stale ? -1 : 0} aria-label={comment.stale ? "Comment whose text is no longer in the document" : `Comment on lines ${comment.startLine}–${comment.endLine}; press Enter to show it`}
+          onClick={(event) => { if (!comment.stale && !event.target.closest("button, textarea, a, input")) focusComment(comment); }}
+          onKeyDown={(event) => { if (!comment.stale && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); focusComment(comment); } }}>
+          <div className="test-editor-comment-meta"><strong>{comment.stale ? "Not found in the document" : `Lines ${comment.startLine}–${comment.endLine}`}</strong><button type="button" onClick={() => deleteComment(comment.id)}>Delete</button></div>
           <blockquote>{comment.quote || "Selected lines"}</blockquote>
-          {editingCommentId === comment.id ? <div className="test-editor-comment-form"><textarea aria-label="Comment text" value={commentDraft} onChange={(event) => setCommentDraft(event.target.value)} autoFocus /><div><Button variant="primary" size="sm" onClick={() => saveComment(comment.id)} isDisabled={!commentDraft.trim()}>Save</Button><Button variant="link" size="sm" onClick={() => { setEditingCommentId(null); setCommentDraft(""); }}>Cancel</Button></div></div> : <><p>{comment.body}</p><Button variant="link" size="sm" onClick={() => beginEditComment(comment)}>Edit</Button></>}
+          {editingCommentId === comment.id ? <div className="test-editor-comment-form"><textarea aria-label="Comment text" value={commentDraft} onChange={(event) => setCommentDraft(event.target.value)} autoFocus /><div><Button variant="primary" size="sm" onClick={() => saveComment(comment.id)} isDisabled={!commentDraft.trim()}>Save</Button><Button variant="link" size="sm" onClick={() => cancelComment(comment.id)}>Cancel</Button></div></div> : <><p>{comment.body}</p><Button variant="link" size="sm" onClick={() => beginEditComment(comment)}>Edit</Button></>}
         </article>)}</div>
       </aside>
     </div>
