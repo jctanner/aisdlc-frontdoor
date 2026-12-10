@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import uuid
 import urllib.error
 import urllib.request
@@ -415,6 +416,9 @@ def _jira_epic_snapshot(strat_key: str) -> dict:
     }
 
 
+EPIC_ELIGIBLE_STATES = {"Feature ready", "STRAT feature-ready", "EPIC decomposition running", "EPIC decomposition failed", "EPIC submission running", "EPIC submission failed", "Epics submitted"}
+
+
 def _refresh_epic_state(item: dict) -> None:
     """Reconcile the epic stage from Jira without opening the emulator DB."""
     strat = item.get("strat") or {}
@@ -433,8 +437,7 @@ def _refresh_epic_state(item: dict) -> None:
         epics["stdout"] = submission_output["stdout"]
     if not epics.get("parsed_stdout") and submission_output.get("parsed_stdout"):
         epics["parsed_stdout"] = submission_output["parsed_stdout"]
-    eligible_states = {"Feature ready", "STRAT feature-ready", "EPIC decomposition running", "EPIC decomposition failed", "EPIC submission running", "EPIC submission failed", "Epics submitted"}
-    if strat.get("state") not in eligible_states and epics.get("status") not in {"running", "submitted", "error"}:
+    if not _epic_refresh_eligible(item):
         return
     if epics.get("status") == "running":
         try:
@@ -450,9 +453,9 @@ def _refresh_epic_state(item: dict) -> None:
                 strat["state"] = "EPIC decomposition failed"
                 item["state"] = "Epic CI stage failed"
                 item["next_action"] = "Retry epic creation (CI)"
-    try:
-        snapshot = _jira_epic_snapshot(strat_key)
-    except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError):
+    # Jira is read by the background sync, never here.
+    snapshot = JIRA_STATE["epics"].get(strat_key)
+    if snapshot is None or not _jira_state_fresh_for(item.get("id", "")):
         return
     if snapshot.get("status") == "submitted":
         epics.update(snapshot)
@@ -794,29 +797,126 @@ def _jira_feature(issue: dict, strategies: dict[str, dict]) -> dict:
     return item
 
 
-def refresh_jira_features() -> None:
-    """Replace synthetic Jira rows with the current emulator records."""
+# --- Background Jira reads -------------------------------------------------
+#
+# Request handlers never call Jira. One background task reads everything the
+# feature views need from Jira in a worker thread and applies it on the event
+# loop, so a slow or unreachable Jira cannot stall page loads, health checks
+# or running jobs. Actions that write to Jira also do so in worker threads.
+
+JIRA_SYNC_SECONDS = float(os.getenv("FRONTDOOR_JIRA_SYNC_SECONDS", "15"))
+# What the last completed read saw: labels and epic snapshots per STRAT key.
+# "started" is when that read began; data older than a feature's last local
+# change is not applied to it (see _jira_state_fresh_for).
+JIRA_STATE: dict = {"started": 0.0, "finished_at": None, "error": None, "labels": {}, "epics": {}}
+# time.time() of each feature's last local change (action or finished job).
+LOCAL_CHANGES: dict[str, float] = {}
+_JIRA_SYNC_WAKE: asyncio.Event | None = None
+_JIRA_SYNC_LOCK: asyncio.Lock | None = None
+
+
+def note_local_change(feature_id: str) -> None:
+    """Mark a feature as changed locally and ask for a prompt Jira read."""
+    LOCAL_CHANGES[feature_id] = time.time()
+    if _JIRA_SYNC_WAKE is not None:
+        _JIRA_SYNC_WAKE.set()
+
+
+def _jira_state_fresh_for(feature_id: str) -> bool:
+    """True when the cached Jira data was read after the feature last changed here."""
+    return JIRA_STATE["started"] > LOCAL_CHANGES.get(feature_id, 0.0)
+
+
+def _epic_refresh_eligible(item: dict) -> bool:
+    strat = item.get("strat") or {}
+    epics = item.get("epics") or {}
+    return strat.get("state") in EPIC_ELIGIBLE_STATES or epics.get("status") in {"running", "submitted", "error"}
+
+
+def _collect_jira_state(local_remote_keys: set[str], label_keys: list[str], epic_keys: list[str]) -> dict:
+    """Read Jira (blocking; run in a worker thread). Touches no shared state."""
+    result: dict = {"jira_items": None, "labels": {}, "epics": {}, "error": None}
+    errors = (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError)
     try:
         rfe_issues = _jira_search("project = RHAIRFE ORDER BY created DESC")
         strat_issues = _jira_search("project = RHAISTRAT ORDER BY created DESC")
-    except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError):
-        return
-    strategies = {issue.get("key", ""): issue for issue in strat_issues}
-    local_remote_keys = {
-        key
-        for item in FEATURES.values()
-        if item.get("id", "").startswith("feature-")
-        for key in (item.get("rfe", {}).get("key", ""), item.get("rfe", {}).get("legacy_remote_key", ""))
-        if key.startswith("RHAIRFE-")
-    }
-    for feature_id in [key for key in FEATURES if key.startswith("jira-")]:
-        FEATURES.pop(feature_id, None)
-    for issue in rfe_issues:
-        key = issue.get("key", "")
-        if not key or key in local_remote_keys:
-            continue
-        item = _jira_feature(issue, strategies)
-        FEATURES[item["id"]] = item
+        strategies = {issue.get("key", ""): issue for issue in strat_issues}
+        result["jira_items"] = [
+            _jira_feature(issue, strategies)
+            for issue in rfe_issues
+            if issue.get("key") and issue.get("key") not in local_remote_keys
+        ]
+    except errors as exc:
+        result["error"] = f"Jira search failed: {exc}"
+    for key in label_keys:
+        try:
+            result["labels"][key] = _jira_strategy_labels(key)
+        except errors as exc:
+            result["error"] = result["error"] or f"Jira labels for {key} could not be read: {exc}"
+    for key in epic_keys:
+        try:
+            result["epics"][key] = _jira_epic_snapshot(key)
+        except errors as exc:
+            result["error"] = result["error"] or f"Jira epics for {key} could not be read: {exc}"
+    return result
+
+
+def _apply_jira_state(started: float, result: dict) -> None:
+    """Apply a completed Jira read on the event loop."""
+    if result["jira_items"] is not None:
+        for feature_id in [key for key in FEATURES if key.startswith("jira-")]:
+            FEATURES.pop(feature_id, None)
+        for item in result["jira_items"]:
+            FEATURES[item["id"]] = item
+    JIRA_STATE.update({
+        "started": started,
+        "finished_at": now(),
+        "error": result["error"],
+        "labels": result["labels"],
+        "epics": result["epics"],
+    })
+    for feature_id in [key for key in FEATURES if key.startswith("feature-")]:
+        _refresh_submitted_feature(feature_id)
+
+
+async def sync_jira_now() -> None:
+    """Read Jira once and apply it. Concurrent callers share one read."""
+    global _JIRA_SYNC_LOCK
+    if _JIRA_SYNC_LOCK is None:
+        _JIRA_SYNC_LOCK = asyncio.Lock()
+    async with _JIRA_SYNC_LOCK:
+        local_items = [item for item in FEATURES.values() if item.get("id", "").startswith("feature-")]
+        local_remote_keys = {
+            key
+            for item in local_items
+            for key in (item.get("rfe", {}).get("key", ""), item.get("rfe", {}).get("legacy_remote_key", ""))
+            if key.startswith("RHAIRFE-")
+        }
+        label_keys = sorted({(item.get("strat") or {}).get("key") for item in local_items} - {None, ""})
+        epic_keys = sorted({(item.get("strat") or {}).get("key") for item in local_items if _epic_refresh_eligible(item)} - {None, ""})
+        started = time.time()
+        result = await asyncio.to_thread(_collect_jira_state, local_remote_keys, label_keys, epic_keys)
+        _apply_jira_state(started, result)
+
+
+async def _jira_sync_loop() -> None:
+    while True:
+        try:
+            await sync_jira_now()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # keep the loop alive; surface the failure
+            JIRA_STATE["error"] = f"Jira sync failed: {exc}"
+        _JIRA_SYNC_WAKE.clear()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(_JIRA_SYNC_WAKE.wait(), timeout=JIRA_SYNC_SECONDS)
+
+
+@app.on_event("startup")
+async def _start_jira_sync() -> None:
+    global _JIRA_SYNC_WAKE
+    _JIRA_SYNC_WAKE = asyncio.Event()
+    asyncio.create_task(_jira_sync_loop())
 
 
 def _persisted_feature_path(feature_id: str) -> Path:
@@ -1494,8 +1594,6 @@ class AssessRequest(BaseModel):
 
 
 def get_feature(feature_id: str) -> dict:
-    if feature_id.startswith("jira-"):
-        refresh_jira_features()
     _refresh_submitted_feature(feature_id)
     item = FEATURES.get(feature_id)
     if not item:
@@ -1583,10 +1681,8 @@ def _refresh_submitted_feature(feature_id: str) -> None:
         and strat.get("state") == "Awaiting Jira review"
         and not strat.get("ci_label")
     ):
-        try:
-            labels = _jira_strategy_labels(strat["key"])
-        except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError):
-            labels = None
+        # Jira is read by the background sync, never here.
+        labels = JIRA_STATE["labels"].get(strat["key"]) if _jira_state_fresh_for(feature_id) else None
         if labels is not None:
             verdict = next((label for label in ("strat-creator-rubric-pass", "strat-creator-needs-attention") if label in labels), None)
             if verdict:
@@ -1971,6 +2067,7 @@ def untrack_feature_task(feature_id: str, task: asyncio.Task) -> None:
 def finish_feature_task(registry: dict[str, asyncio.Task], job_id: str, feature_id: str, task: asyncio.Task) -> None:
     registry.pop(job_id, None)
     untrack_feature_task(feature_id, task)
+    note_local_change(feature_id)
 
 
 @app.get("/api/health")
@@ -1988,7 +2085,6 @@ def jira_versions(project: str = Query(default="RHAIRFE")) -> list[str]:
 
 @app.get("/api/features")
 async def list_features(search: str = Query(default="")) -> list[dict]:
-    refresh_jira_features()
     for feature_id in list(FEATURES):
         _refresh_submitted_feature(feature_id)
         _resume_initial_strat_refinement(FEATURES[feature_id])
@@ -2081,6 +2177,7 @@ def create_feature(request: CreateFeatureRequest) -> dict:
 async def perform_action(feature_id: str, request: ActionRequest) -> dict:
     item = get_feature(feature_id)
     action = request.action
+    note_local_change(feature_id)
 
     if action == "confirm_intent":
         if request.rfe_input:
@@ -2359,7 +2456,7 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
         if product_documentation_required not in {"True", "False"}:
             raise HTTPException(status_code=422, detail="Choose Product Documentation Required: True or False")
         try:
-            target_versions = _jira_project_versions("RHAIRFE")
+            target_versions = await asyncio.to_thread(_jira_project_versions, "RHAIRFE")
         except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
             raise HTTPException(status_code=503, detail=f"Jira versions are unavailable: {exc}") from exc
         if target_version not in target_versions:
@@ -2367,7 +2464,7 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
         if item["rfe"]["state"] != "Submitted":
             raise HTTPException(status_code=409, detail="Submit the RFE before setting its Target Version")
         try:
-            _jira_update_rfe(item["rfe"]["key"], target_version, product_documentation_required)
+            await asyncio.to_thread(_jira_update_rfe, item["rfe"]["key"], target_version, product_documentation_required)
         except (OSError, RuntimeError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
             raise HTTPException(status_code=502, detail=f"Could not update the Jira RFE gate fields: {exc}") from exc
         item["rfe"]["target_version"] = target_version
@@ -2486,7 +2583,7 @@ async def perform_action(feature_id: str, request: ActionRequest) -> dict:
             raise HTTPException(status_code=409, detail="The STRAT is not awaiting Jira review")
         if any((item["strat"].get(phase) or {}).get("status") == "running" for phase in ("creation", "refine", "review", "jira_review", "push", "signoff")):
             return item
-        _materialize_ci_strategy(item)
+        await asyncio.to_thread(_materialize_ci_strategy, item)
         return _start_strat_phase(item, feature_id, "jira_review")
 
     if action in {"push_strat", "push_ci"}:
@@ -2699,7 +2796,7 @@ async def _run_rfe_quality_gate_job(feature_id: str, job_id: str, rfe_key: str) 
 
     try:
         result = await run_rfe_quality_gate(feature_id, rfe_key, on_event=on_agent_event)
-        issue = _jira_request(f"/rest/api/2/issue/{rfe_key}")
+        issue = await asyncio.to_thread(_jira_request, f"/rest/api/2/issue/{rfe_key}")
         fields = issue.get("fields", {})
         labels = fields.get("labels") or []
     except asyncio.CancelledError:
@@ -2934,7 +3031,7 @@ async def _run_strategy_phase_job(feature_id: str, job_id: str, phase: str, stra
         return
 
     if phase == "push":
-        provenance, reason = _carry_sme_review_verdict(item, feature_id, strat_key)
+        provenance, reason = await asyncio.to_thread(_carry_sme_review_verdict, item, feature_id, strat_key)
         if provenance:
             item["strat"]["ci_label"] = "strat-creator-rubric-pass"
             item["strat"]["verdict"] = provenance
@@ -3036,7 +3133,7 @@ async def _run_epic_decomposition_job(feature_id: str, job_id: str, strat_key: s
 
     try:
         result = await run_epic_decomposition(feature_id, strat_key, on_event=on_agent_event)
-        snapshot = _jira_epic_snapshot(strat_key)
+        snapshot = await asyncio.to_thread(_jira_epic_snapshot, strat_key)
         if snapshot.get("status") != "submitted":
             raise RuntimeError("Epic submission completed without child RHAI Epics visible through Jira REST")
     except asyncio.CancelledError:
