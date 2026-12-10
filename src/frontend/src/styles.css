@@ -282,3 +282,12 @@ body { margin: 0; background: #f4f6f8; color: #17212b; }
 @media (max-width: 760px) {
   .sme-editor-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
 }
+.sme-editor-note-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; margin-left: auto; color: #53616c; font-size: 12px; }
+.sme-editor-hint { color: #8a96a0; font-size: 12px; }
+.sme-note-form { display: grid; flex: 0 0 auto; gap: 8px; padding: 10px; border-bottom: 1px solid #dfe5ea; background: #fffaf0; }
+.sme-note-target { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: #22384b; font-size: 12px; }
+.sme-note-target span { color: #6f7b87; }
+.sme-note-form blockquote { max-height: 96px; margin: 0; padding-left: 9px; overflow-y: auto; border-left: 3px solid #f0ab00; color: #53616c; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sme-note-form textarea { min-height: 72px; resize: vertical; padding: 8px; border: 1px solid #9aa5ac; border-radius: 3px; color: #22384b; font: inherit; font-size: 13px; }
+.sme-note-actions { display: flex; gap: 4px; }
+.sme-editor-surface .cm-comment-highlight { cursor: pointer; }

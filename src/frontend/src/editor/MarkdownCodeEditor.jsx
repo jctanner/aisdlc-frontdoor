@@ -31,14 +31,18 @@ const markdownHeadingHighlightStyle = HighlightStyle.define([
   { tag: tags.emphasis, color: "#fde68a", fontStyle: "italic" },
 ]);
 
-
-export function MarkdownCodeEditor({ value, onChange, externalViewRef, comments = [], lineOffset = 0, onSelectionChange, readOnly = false, changeFilter = null, scrollInPane = false, label = "Markdown source editor", placeholder = "" }) {
+export function MarkdownCodeEditor({ value, onChange, externalViewRef, comments = [], lineOffset = 0, onSelectionChange, readOnly = false, changeFilter = null, scrollInPane = false, label = "Markdown source editor", placeholder = "", highlights = null, onPositionClick = null }) {
+  // `highlights` ([{ id, from, to }] character ranges) replaces the line-based
+  // `comments` decorations when given; `onPositionClick` receives the clicked
+  // document position.
   const hostRef = useRef(null);
   const viewRef = useRef(null);
   const onChangeRef = useRef(onChange);
   const onSelectionChangeRef = useRef(onSelectionChange);
   onChangeRef.current = onChange;
   onSelectionChangeRef.current = onSelectionChange || (() => {});
+  const onPositionClickRef = useRef(onPositionClick);
+  onPositionClickRef.current = onPositionClick;
 
   useEffect(() => {
     if (!hostRef.current) return undefined;
@@ -51,6 +55,7 @@ export function MarkdownCodeEditor({ value, onChange, externalViewRef, comments 
         ...(readOnly ? [EditorView.editable.of(false)] : []),
         EditorState.transactionFilter.of((transaction) => transaction.docChanged && !transaction.annotation(externalSync) && changeFilter && !changeFilter(transaction) ? [] : transaction),
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]), EditorView.lineWrapping,
+        EditorView.domEventHandlers({ click: (event, view) => { if (!onPositionClickRef.current || !view.state.selection.main.empty) return false; const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }); if (pos != null) onPositionClickRef.current(pos); return false; } }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) onChangeRef.current(update.state.doc.toString());
           if (update.selectionSet) {
@@ -80,13 +85,19 @@ export function MarkdownCodeEditor({ value, onChange, externalViewRef, comments 
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    if (highlights) {
+      const length = view.state.doc.length;
+      const marks = highlights.filter((item) => item.from < item.to && item.to <= length).map((item) => Decoration.mark({ class: "cm-comment-highlight", attributes: { "data-note": item.id } }).range(item.from, item.to));
+      view.dispatch({ effects: commentHighlightEffect.of(Decoration.set(marks, true)) });
+      return;
+    }
     const ranges = comments.flatMap((comment) => {
       const start = Math.max(1, Math.min(comment.startLine - lineOffset, view.state.doc.lines));
       const end = Math.max(start, Math.min(comment.endLine - lineOffset, view.state.doc.lines));
       return [Decoration.mark({ class: "cm-comment-highlight" }).range(view.state.doc.line(start).from, view.state.doc.line(end).to)];
     });
     view.dispatch({ effects: commentHighlightEffect.of(Decoration.set(ranges, true)) });
-  }, [comments, lineOffset]);
+  }, [comments, lineOffset, highlights]);
 
   return <div className="markdown-code-editor" ref={hostRef} aria-label={label} />;
 }
