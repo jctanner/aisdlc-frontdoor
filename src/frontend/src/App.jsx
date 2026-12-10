@@ -632,6 +632,7 @@ const formatSyncTime = (value) => {
 function JiraSyncBadge({ featureId, strat, busy, onSync }) {
   const [compare, setCompare] = useState(null);
   const [compareError, setCompareError] = useState("");
+  const [popoverOpen, setPopoverOpen] = useState(false);
   const sync = strat?.jira_sync;
   if (!strat?.key || !sync) return null;
   const state = JIRA_SYNC_STATES[sync.status] || JIRA_SYNC_STATES.unknown;
@@ -646,7 +647,7 @@ function JiraSyncBadge({ featureId, strat, busy, onSync }) {
   const verdict = sync.verdict;
   const verdictText = verdict && `Frontdoor records ${verdict.frontdoor}, but Jira has ${verdict.jira?.length ? verdict.jira.join(" and ") : "no verdict label"}. Later steps check Jira's label; Sync takes it.`;
   const openCompare = async () => {
-    setCompareError(""); setCompare({ loading: true });
+    setPopoverOpen(false); setCompareError(""); setCompare({ loading: true });
     try { setCompare(await api(`/api/features/${featureId}/jira-strategy`)); }
     catch (err) { setCompare(null); setCompareError(err.message); }
   };
@@ -659,7 +660,7 @@ function JiraSyncBadge({ featureId, strat, busy, onSync }) {
   </div>;
   const body = <div className="jira-sync-popover"><p>{explanation}</p>{sync.adopted && <p className="helper">Tracking started then; changes made before it are not known.</p>}{verdictText && <p><strong>Verdict differs.</strong> {verdictText}</p>}{compareError && <p className="jira-sync-error">{compareError}</p>}{actions}</div>;
   return <>
-    <Popover headerContent={`${strat.key} and Jira`} bodyContent={body} position="bottom"><button type="button" className="jira-sync-badge" aria-label={`Jira sync: ${state.text}${verdict ? "; verdict differs" : ""}`}><Label color={state.color} isCompact>{state.text}</Label>{verdict && <Label color="red" isCompact>Verdict differs</Label>}</button></Popover>
+    <Popover headerContent={`${strat.key} and Jira`} bodyContent={body} position="bottom" isVisible={popoverOpen} shouldOpen={() => setPopoverOpen(true)} shouldClose={() => setPopoverOpen(false)}><button type="button" className="jira-sync-badge" aria-label={`Jira sync: ${state.text}${verdict ? "; verdict differs" : ""}`}><Label color={state.color} isCompact>{state.text}</Label>{verdict && <Label color="red" isCompact>Verdict differs</Label>}</button></Popover>
     <Modal variant="large" isOpen={Boolean(compare)} onClose={() => setCompare(null)} aria-labelledby="jira-compare-title" className="jira-compare-modal">
       <ModalHeader title={`${strat.key}: local strategy and Jira`} labelId="jira-compare-title" description="Both changed since the last sync. Keeping Jira's version pulls it into the local workspace (the local text is kept in the STRAT snapshots). Keeping the local version means the next push replaces Jira's edits." />
       <ModalBody>{compare?.loading ? <Spinner size="lg" /> : compare && <div className="jira-compare-grid"><section><h3>Local strategy</h3><pre>{compare.local || "(no local strategy file)"}</pre></section><section><h3>Jira</h3><pre>{compare.jira || "(empty)"}</pre></section></div>}</ModalBody>
